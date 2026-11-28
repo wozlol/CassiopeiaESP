@@ -13,6 +13,7 @@
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_vfs_fat.h"
 #include "esp_timer.h"
 #include "jpeg_decoder.h"
 #include "miniz.h"
@@ -314,6 +315,25 @@ static bool pc_open(pc_t *e, const char *path) {
 typedef struct { uint32_t magic, key, ckn; uint16_t w, h, ovw, ovh, cks; } qhdr_t;
 static int quick_mode(void) { int m = settings_get("quickcopy", 1); return m < 0 ? 0 : m > 2 ? 2 : m; }   // 0 none, 1 an eighth, 2 an eighth and a quarter
 static bool quick_on(void) { return quick_mode() != 0; }
+// The usual guard against filling a card: the free space is looked at once in a while, not at every write, the amount written since is counted off,
+// and the copies stop when less than a gigabyte (a tenth of a small card) is left, so the camera always has room. A write that fails stops them for a minute.
+static int64_t room_checked_us, room_blocked_until;
+static int64_t room_left = -1;
+static bool cache_room(size_t need) {
+    int64_t now = esp_timer_get_time();
+    if (now < room_blocked_until) return false;
+    if (room_left < 0 || now - room_checked_us > 30000000LL) {
+        uint64_t total = 0, free_b = 0;
+        room_checked_us = now;
+        if (esp_vfs_fat_info("/sdcard", &total, &free_b) != ESP_OK) { room_blocked_until = now + 60000000LL; return false; }
+        uint64_t reserve = total > 10ULL * 1024 * 1024 * 1024 ? 1024ULL * 1024 * 1024 : total / 10;
+        room_left = free_b > reserve ? (int64_t)(free_b - reserve) : 0;
+    }
+    if (room_left < (int64_t)need) return false;
+    room_left -= (int64_t)need;
+    return true;
+}
+static void cache_failed(void) { room_blocked_until = esp_timer_get_time() + 60000000LL; }
 // The quarter size copy of the whole picture, for zooms that are not past a quarter.
 typedef struct { uint32_t magic, key; uint16_t w, h, rw, rh; } rhdr_t;
 #define RMAGIC 0x31525721u
@@ -336,7 +356,7 @@ static bool r_load(pc_t *e) {   // into the entry's saved part, as a whole pictu
     return true;
 }
 static void r_make(pc_t *e) {   // decodes the whole picture at a quarter and keeps it on the card
-    if (quick_mode() < 2 || r_exists(e)) return;
+    if (quick_mode() < 2 || r_exists(e) || !cache_room((size_t)(e->w / 4) * (e->h / 4) * 2 + 64)) return;
     int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
     uint16_t *px = heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!px) return;
@@ -350,7 +370,7 @@ static void r_make(pc_t *e) {   // decodes the whole picture at a quarter and ke
             size_t n = (size_t)(rw / 4) * (rh / 4);
             bool ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(px, 2, n, f) == n;
             fclose(f);
-            if (ok) { remove(pq); rename(pt, pq); } else remove(pt);
+            if (ok) { remove(pq); rename(pt, pq); } else { remove(pt); cache_failed(); }
         }
     }
     free(px);
@@ -383,6 +403,7 @@ static bool q_load(pc_t *e, uint16_t **px_out) {
 }
 static void q_save(pc_t *e) {
     if (!quick_on() || !e->ov || !jf_indexed(e->jf)) return;
+    if (!cache_room((size_t)e->ovw * e->ovh * 2 + 200000)) return;
     mkdir(QDIR, 0777);
     size_t n = jf_index_count(e->jf), cks = jf_index_ck_size();
     void *ck = heap_caps_malloc(n * cks, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -396,7 +417,7 @@ static void q_save(pc_t *e) {
         size_t ovn = (size_t)e->ovw * e->ovh;
         ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(e->ov, 2, ovn, f) == ovn && fwrite(ck, cks, n, f) == n && fwrite(set, 1, n, f) == n;
         fclose(f);
-        if (ok) { remove(pq); rename(pt, pq); } else remove(pt);
+        if (ok) { remove(pq); rename(pt, pq); } else { remove(pt); cache_failed(); }
     }
     free(ck); free(set);
 }
@@ -1541,14 +1562,14 @@ uint16_t *imgview_thumb(const char *path, int tw, int th) {
         }
     }
     uint16_t *px = thumb_make(path, tw, th);
-    if (px && quick_on()) {
+    if (px && quick_on() && cache_room(n * 2 + 8)) {
         mkdir(QDIR, 0777);
         FILE *f = fopen(qp, "wb");
         if (f) {
             uint16_t hd[2] = {(uint16_t)tw, (uint16_t)th};
             bool ok = fwrite(hd, 2, 2, f) == 2 && fwrite(px, 2, n, f) == n;
             fclose(f);
-            if (!ok) remove(qp);
+            if (!ok) { remove(qp); cache_failed(); }
         }
     }
     return px;
