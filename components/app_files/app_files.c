@@ -219,13 +219,13 @@ static const char MAC_SCRIPT[] =
 "echo \"Copied $n pictures to your Downloads folder.\"\n"
 "open \"$HOME/Downloads\"\n"
 "read -n 1 -s -r -p \"Press any key to close\"\n";
-static void add_mac_script(void) {   // a small file for a Mac that copies this folder's hearted pictures into Downloads
+static void write_copy_script(void) {   // for a Mac: a double click copies this folder's hearted pictures into Downloads. Made the first time a heart is added here.
     char p[300];
-    snprintf(p, sizeof p, "%.255s/Send hearts to Downloads.command", cwd);
+    struct stat st;
+    snprintf(p, sizeof p, "%.255s/copy_hearts.command", cwd);
+    if (stat(p, &st) == 0) return;
     FILE *f = fopen(p, "wb");
-    bool ok = f && fwrite(MAC_SCRIPT, 1, sizeof MAC_SCRIPT - 1, f) == sizeof MAC_SCRIPT - 1;
-    if (f) fclose(f);
-    if (ok) msg_show("Added Send hearts to Downloads.command here. On a Mac, double click it.", NULL); else msg_show("Could not write it here.", NULL);
+    if (f) { fwrite(MAC_SCRIPT, 1, sizeof MAC_SCRIPT - 1, f); fclose(f); }
 }
 static popup_t pop;   // the menu of the file list
 #define POP_BACK 1000
@@ -248,7 +248,6 @@ static void popup_open_list(void) {   // every key of the list that the line at 
     if (cut_path[0]) pop.items[n++] = (popup_item_t){"p", "Paste here", 'p'};
     pop.items[n++] = (popup_item_t){"n", "New folder", 'n'};
     pop.items[n++] = (popup_item_t){"c", "Camera folder", 'c'};
-    pop.items[n++] = (popup_item_t){"s", "Mac script here", 's'};
     pop.items[n++] = (popup_item_t){"e", "Eject card", 'e'};
     pop.items[n++] = (popup_item_t){"GUI", "Back", POP_BACK};
     pop.n = n;
@@ -320,6 +319,7 @@ static void hearts_toggle(int idx) {
     else { FILE *g = fopen(p, "w"); if (g) { fwrite(out, 1, on, g); fclose(g); } }
     ents[idx].heart = !had;
     free(text); free(out);
+    if (!had && !in_vault()) write_copy_script();
 }
 static void browse(const char *dir) {
     if (vault_unlocked() && strncmp(dir, VAULT_MOUNT, strlen(VAULT_MOUNT))) { imgview_cache_free(); vault_lock(); }   // leaving the vault locks it, after what was being made in the background is done
@@ -709,7 +709,6 @@ static void key_list(uint16_t code) {
     else if (code == HID_ENTER && nents && ents[bsel].dir) { char p[400]; snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[bsel].name); browse(p); auto_thumbs(); }
     else if (c == 'v') thumbs_enter(nents ? bsel : -1);
     else if (c == 'm') popup_open_list();
-    else if (c == 's') add_mac_script();
     else if (c == 'c') camera_here();
     else if (code == HID_ENTER && nents && is_jpeg(ents[bsel].name)) {
         pic_idx = bsel;
