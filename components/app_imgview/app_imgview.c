@@ -136,6 +136,7 @@ static const uint8_t GLYPH[][7] = {   // 5 wide, 7 high, one bit per column, lef
     {0x00,0x00,0x1A,0x15,0x15,0x15,0x15},  // m
     {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},  // T
     {0x00,0x00,0x00,0x00,0x00,0x00,0x1F},  // _
+    {0x00,0x0A,0x1F,0x1F,0x0E,0x04,0x00},  // a heart, written as ^
 };
 static int glyph_of(char c) {
     static const char SET[] = "Loading.0123456789%";   // the order of GLYPH above, digits are 8 to 17
@@ -158,10 +159,14 @@ static int glyph_of(char c) {
     if (c == 'm') return 24;
     if (c == 'T') return 25;
     if (c == '_') return 26;
+    if (c == '^') return 27;
     return -1;
 }
 static int64_t label_t;
+static bool quiet_labels;   // no notes on the picture, for a change the person did not ask for with a key
+void imgview_set_quiet(bool q) { quiet_labels = q; }
 static void label(const char *txt) {
+    if (quiet_labels) return;
     enum { SC = 3, GAP = 1, PAD = 8 };
     int n = (int)strlen(txt), cells = n < 12 ? 12 : n, lead = (cells - n) / 2;   // the box is never narrower than 12 letters, so a short note covers the edges of an earlier one
     int w = cells * (5 + GAP) * SC + 2 * PAD, h = 7 * SC + 2 * PAD;

@@ -42,3 +42,4 @@ bool imgview_tick(void);
 void imgview_note(const char *text);   // a small note over the picture, digits and a few symbols only
 void imgview_redraw(void);   // draws the picture again, which also clears a note
 bool imgview_animating(void);   // an animated GIF is playing
+void imgview_set_quiet(bool q);   // true: no Loading note and no other note is drawn on the picture, for changes made by the slide show

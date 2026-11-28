@@ -719,6 +719,12 @@ static void handle_key(a11_event_t ev) {
             else if ((alt || ctrl) && code == HID_DOWN) code = HID_PGDN;
             else if (alt && code == HID_LEFT) { tsel = 0; thumbs_scroll_to_sel(); break; }
             else if (alt && code == HID_RIGHT) { tsel = ntp ? ntp - 1 : 0; thumbs_scroll_to_sel(); break; }
+            else if (shift && (code == HID_LEFT || code == HID_RIGHT)) {   // on to the next picture with a heart
+                int dir = code == HID_RIGHT ? 1 : -1;
+                for (int k = tsel + dir; k >= 0 && k < ntp; k += dir) if (ents[tpics[k]].heart) { tsel = k; break; }
+                thumbs_scroll_to_sel();
+                break;
+            }
             if (ctrl && code == HID_BACKSPACE) { if (ntp) request_delete(tpics[tsel], true); break; }
             if (code == HID_SPACE) { if (ntp) hearts_toggle(tpics[tsel]); break; }   // hearts work here too
             if (tc == 'c') { camera_here(); break; }
@@ -762,6 +768,20 @@ static void handle_key(a11_event_t ev) {
                 int saved = settings_get("slidesecs", 0);
                 if (dg == 's' && saved > 0) { slide_start(saved); break; }
                 slide_typing = true; slide_len = 0; slide_buf[0] = 0; slide_prompt();
+                break;
+            }
+            if ((code == HID_LEFT || code == HID_RIGHT) && (alt || shift) && !ctrl) {   // Alt: the first or the last picture. Shift: the next picture with a heart.
+                int dir = code == HID_RIGHT ? 1 : -1, n = -1;
+                if (alt) { for (int i = dir > 0 ? nents - 1 : 0; i >= 0 && i < nents; i += dir > 0 ? -1 : 1) if (is_picture_ent(i)) { n = i; break; } }
+                else {
+                    for (int i = pic_idx + dir; i >= 0 && i < nents; i += dir) if (is_picture_ent(i) && ents[i].heart) { n = i; break; }
+                    if (n < 0) { imgview_note("^ 0"); break; }   // none that way
+                }
+                if (n >= 0 && n != pic_idx) {
+                    pic_idx = n; bsel = n;
+                    if (!show_picture_dir(n, true, dir)) { leave_picture(); msg_show("%s", imgview_error()); }
+                    if (slide_secs) slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;
+                }
                 break;
             }
             iv_action_t act = imgview_key2(code, ctrl, alt);
@@ -896,7 +916,9 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
             if (slide_secs && !slide_typing && esp_timer_get_time() >= slide_next_us) {   // the slide show goes on to the next picture and round to the first at the end
                 int n = next_picture(pic_idx, 1);
                 if (n == pic_idx) { for (int i = 0; i < nents; i++) if (is_picture_ent(i)) { n = i; break; } }
+                imgview_set_quiet(true);   // the slide show changes the picture by itself, no Loading note for that
                 if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, 1)) { leave_picture(); msg_show("%s", imgview_error()); } }
+                imgview_set_quiet(false);
                 slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;
             }
         }
