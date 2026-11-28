@@ -591,6 +591,7 @@ void imgview_preload(const char *const *paths, int n) {
 void imgview_cache_free(void) {
     pc_init();
     pre_n = 0; pre_gen++;
+    jf_cancel(true);   // what is being made for later stops at its next row, so leaving or turning off is not held up
     for (int i = 0; i < 100; i++) {   // let a picture that is being made finish
         bool busy = false;
         xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
@@ -600,6 +601,7 @@ void imgview_cache_free(void) {
         if (!busy) break;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
+    jf_cancel(false);
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
     for (int k = 0; k < PC_N; k++) if (pcs[k].state == 2 && &pcs[k] != cur) pc_drop(&pcs[k]);
     xSemaphoreGiveRecursive(pc_lock);

@@ -49,7 +49,7 @@
 #define HID_UP 82
 
 typedef enum { UI_OFF, UI_MENU, UI_CLIP, UI_CLIP_NEW, UI_GRAB, UI_STATUS, UI_WIFI, UI_INPUT, UI_PC, UI_FIND, UI_SESS, UI_BUSY, UI_MSG, UI_CONFIRM, UI_SEC, UI_SEC_CAPTURE, UI_LOCK, UI_CLIP_EDIT, UI_BATT, UI_HIST, UI_DROP, UI_THEMED, UI_THEME_LOAD, UI_TS, UI_SYNC, UI_WEB } ui_state_t;
-enum { M_SESS, M_CLIP, M_LIBRARY, M_FILES, M_WIFI, M_PC, M_THEME, M_THEMED, M_TS, M_FONT, M_BRIGHT, M_BG, M_CAPSKEY, M_WEB, M_BATT, M_SEC, M_STATUS, M_LOADER, M_COUNT };
+enum { M_SESS, M_CLIP, M_LIBRARY, M_FILES, M_SHARE, M_WIFI, M_PC, M_THEME, M_THEMED, M_TS, M_FONT, M_BRIGHT, M_BG, M_CAPSKEY, M_WEB, M_BATT, M_SEC, M_STATUS, M_LOADER, M_COUNT };
 typedef enum { IN_WIFI_PASS, IN_PC_HOST, IN_SESS_NAME, IN_PIN_NEW, IN_PIN_CONFIRM, IN_PC_AWAY, IN_THEME_NAME, IN_TS_KEY } input_kind_t;
 typedef enum { BUSY_WIFI, BUSY_FIND, BUSY_LIST, BUSY_PAIR, BUSY_ATTACH, BUSY_KILL, BUSY_HIST, BUSY_DROPLIST, BUSY_DROPGET, BUSY_SYNC } busy_t;
 
@@ -364,6 +364,7 @@ static void draw_menu(void) {
     items[M_STATUS] = "Status";
     items[M_LIBRARY] = "Library, reader and files (restarts)";
     items[M_FILES] = "Files";
+    items[M_SHARE] = "Share hearts to a phone";
     items[M_LOADER] = "Back to the loader";
     menu_items_now = items;
     draw_list(r0, end, M_COUNT, menu_sel, menu_item);
@@ -1783,6 +1784,7 @@ static void key_menu(uint16_t code) {
             else if (menu_sel == M_SEC) { sec_sel = 0; state = UI_SEC; }
             else if (menu_sel == M_STATUS) state = UI_STATUS;
             else if (menu_sel == M_FILES) { launch_app(2); return; }
+            else if (menu_sel == M_SHARE) { launch_app(3); return; }
             else if (menu_sel == M_LIBRARY) { if (!app_switch("library")) msg_show(UI_MENU, "The Library is not installed yet. Open the loader and install library.bin from the card"); return; }
             else if (menu_sel == M_LOADER) to_loader();
             break;

@@ -14,12 +14,70 @@
 #include "esp_task_wdt.h"
 #include "app_camera.h"
 #include "app_files.h"
+#include "a11_font.h"
+#include "esp_heap_caps.h"
+#include "qr.h"
+#include "share.h"
+#include "webadmin.h"
 
 static QueueHandle_t key_q, touch_q;
 
-static int run_app(int which) {   // only the file manager runs inside this program, the reader and media are in the Library program
-    (void)which;
+static void fb_text(uint16_t *fb, int x, int y, const char *s, uint16_t color) {   // text in the 8 by 16 font, straight into the picture
+    const a11_font_t *f = a11_font_get(1, false);
+    for (; *s; s++, x += f->w) {
+        const uint8_t *g = a11_font_glyph(f, (unsigned char)*s);
+        if (!g) continue;
+        for (int r = 0; r < f->h; r++) for (int c = 0; c < 8; c++) if (g[r] & (0x80 >> c) && x + c < 480 && y + r < 320) fb[(y + r) * 480 + x + c] = color;
+    }
+}
+// Share hearts: the web tool serves the hearted pictures to a phone, and this screen shows the address as a QR code.
+static int share_screen(void) {
+    char lines[4][48], url[80] = "";
+    int n = webadmin_addresses(lines);
+    for (int i = 0; i < n; i++) if (!strncmp(lines[i], "http://192.", 11) || !strncmp(lines[i], "http://10.", 10) || !strncmp(lines[i], "http://172.", 11)) { snprintf(url, sizeof url, "%s/hearts", lines[i]); break; }
+    int count = share_scan();
+    uint16_t *fb = heap_caps_calloc(480 * 320, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!fb) return 1;
+    fb_text(fb, 12, 8, "Share hearts", 0xFFFF);
+    char b[48];
+    snprintf(b, sizeof b, "%d hearted pictures", count);
+    fb_text(fb, 12, 28, b, 0xFFFF);
+    if (!url[0]) {
+        fb_text(fb, 12, 60, "No address on the home Wi-Fi.", 0xFFFF);
+        fb_text(fb, 12, 80, "Turn on Wi-Fi, then Web admin", 0xFFFF);
+        fb_text(fb, 12, 100, "and its Home Wi-Fi switch.", 0xFFFF);
+    } else {
+        unsigned char m[QR_MAX_SIZE * QR_MAX_SIZE];
+        int s = qr_encode(url, m), scale = 280 / (s + 8);
+        for (int y = 0; y < (s + 8) * scale; y++) for (int x = 0; x < (s + 8) * scale; x++) {
+            int mx = x / scale - 4, my = y / scale - 4;
+            bool dark = mx >= 0 && my >= 0 && mx < s && my < s && m[my * s + mx];
+            if (20 + y < 320 && 20 + x < 480) fb[(20 + y) * 480 + 330 - (s + 8) * scale + x] = dark ? 0x0000 : 0xFFFF;
+        }
+        for (int i = 0, y = 70; i < (int)strlen(url); i += 19, y += 18) { char part[24]; snprintf(part, sizeof part, "%.19s", url + i); fb_text(fb, 12, y, part, 0xFFFF); }
+        fb_text(fb, 12, 250, "Phone on the same Wi-Fi.", 0xFFFF);
+    }
+    fb_text(fb, 12, 290, "Esc stops sharing", 0xFFFF);
+    display_raw(true);
+    display_draw_pixels(0, 0, 480, 320, fb);
+    free(fb);
+    share_set_active(url[0] != 0);
+    int result = 1;
+    for (;;) {
+        esp_task_wdt_reset();
+        a11_event_t ev;
+        if (xQueueReceive(key_q, &ev, pdMS_TO_TICKS(200)) != pdTRUE || !ev.down) continue;
+        if (ev.code == A11_KEY_OFF) { result = 2; break; }
+        if (ev.code == 41 || ev.code == A11_HID_LEFT_GUI) break;
+    }
+    share_set_active(false);
+    display_raw(false);
+    return result;
+}
+
+static int run_app(int which) {   // 2 is the file manager, 3 is Share hearts. The reader and media are in the Library program
     esp_task_wdt_delete(NULL);
+    if (which == 3) { int r = share_screen(); esp_task_wdt_add(NULL); return r; }
     app_exit_t r = files_app(key_q, touch_q);
     esp_task_wdt_add(NULL);
     return r == APP_SLEEP ? 2 : 1;

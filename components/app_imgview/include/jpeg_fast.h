@@ -18,3 +18,5 @@ size_t jf_index_count(const jf_t *j);   // how many places the index holds
 size_t jf_index_ck_size(void);          // the size of one
 bool jf_index_export(const jf_t *j, void *ck, uint8_t *set);   // copies the index out, buffers of count times size and of count bytes
 bool jf_index_import(jf_t *j, const void *ck, const uint8_t *set);   // puts a copied index back, so the picture counts as indexed
+void jf_cancel(bool on);   // true: decodes that are running stop at the next row and return false
+bool jf_region_rgb(jf_t *j, int den, int x0, int y0, int rw, int rh, uint8_t *out);   // like jf_region with 24 bit pixels

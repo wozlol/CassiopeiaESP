@@ -1,5 +1,6 @@
 #include "brand.h"
 #include "mdns.h"
+#include "share.h"
 #include "webadmin.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -390,6 +391,7 @@ static bool parse_req(char *buf, req_t *r) {
     }
     return true;
 }
+static void api_hearts(int fd, const req_t *r);
 static void handle(int fd) {
     char *buf = malloc(3200);
     if (!buf) return;
@@ -443,9 +445,10 @@ static void handle(int fd) {
     char want[48];
     snprintf(want, sizeof want, "a11s=%s", token);
     if (ask && !strstr(r.cookie, want)) { say(fd, 401, "login"); return; }   // with the code switched off, being able to reach the page is enough
-    bool plain_get = !strcmp(r.method, "GET") && !strcmp(r.path, "/api/file");
+    bool plain_get = !strcmp(r.method, "GET") && (!strcmp(r.path, "/api/file") || !strncmp(r.path, "/hearts", 7));
     if (!plain_get && !r.a11) { say(fd, 403, "forbidden"); return; }
     if (!sdcard_ok()) sdcard_mount();
+    if (!strncmp(r.path, "/hearts", 7) && !strcmp(r.method, "GET")) { api_hearts(fd, &r); return; }
     if (!strcmp(r.path, "/api/info") && !strcmp(r.method, "GET")) api_info(fd);
     else if (!strcmp(r.path, "/api/ls") && !strcmp(r.method, "GET")) api_ls(fd, &r);
     else if (!strcmp(r.path, "/api/file") && !strcmp(r.method, "GET")) api_get_file(fd, &r);
@@ -457,6 +460,60 @@ static void handle(int fd) {
     else if (!strcmp(r.path, "/api/install") && !strcmp(r.method, "POST")) api_install(fd, &r);
     else if (!strncmp(r.path, "/api/clips", 10)) api_clips(fd, &r, lead, lead_n);
     else say(fd, 404, "not found");
+}
+
+// ---- the page for a phone, only while Share hearts is on the screen of the handheld
+static const char HEARTS_PAGE[] =
+"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Hearts</title>"
+"<style>body{font:17px system-ui,sans-serif;margin:16px;line-height:1.4}button,select{font:inherit;padding:8px 14px;margin:4px 0}a{display:block;padding:7px 0;word-break:break-all}</style>"
+"<h2>Hearted pictures</h2><div>Size <select id=sz><option value=full>Full, as taken</option><option value=half>Half</option><option value=quarter>Quarter</option></select> "
+"<button id=all>Save all</button></div><div id=st>Looking...</div><div id=ls></div>"
+"<script>var L=[],sz=document.getElementById('sz'),st=document.getElementById('st'),ls=document.getElementById('ls');"
+"function u(p){return '/hearts/get?s='+sz.value+'&p='+encodeURIComponent(p)}"
+"function show(){ls.innerHTML=L.map(function(p){return '<a href=\"'+u(p)+'\" download=\"'+p.split('/').pop()+'\">'+p+'</a>'}).join('');st.textContent=L.length+' pictures. Tap one to save it, or Save all.'}"
+"fetch('/hearts/list').then(function(r){return r.json()}).then(function(j){L=j;show()});sz.onchange=show;"
+"document.getElementById('all').onclick=function(){var i=0;(function next(){if(i>=L.length){st.textContent='Done, '+L.length+' pictures';return}"
+"st.textContent='Saving '+(i+1)+' of '+L.length;var a=document.createElement('a');a.href=u(L[i]);a.download=L[i].split('/').pop();document.body.appendChild(a);a.click();a.remove();i++;"
+"setTimeout(next,sz.value=='full'?4000:7000)})()};</script>";
+static int share_sink(void *ctx, const uint8_t *d, size_t n) { return send_all(*(int *)ctx, d, n) ? 0 : 1; }
+static void api_hearts(int fd, const req_t *r) {
+    if (!share_active()) { say(fd, 404, "not found"); return; }
+    if (!strcmp(r->path, "/hearts")) { head(fd, 200, "text/html; charset=utf-8", (long)strlen(HEARTS_PAGE), ""); send_all(fd, HEARTS_PAGE, strlen(HEARTS_PAGE)); return; }
+    if (!strcmp(r->path, "/hearts/list")) {
+        int n = share_scan();
+        char *out = malloc((size_t)n * 200 + 8);
+        if (!out) { say(fd, 500, "no memory"); return; }
+        size_t o = 0;
+        out[o++] = '[';
+        for (int i = 0; i < n; i++) {
+            if (i) out[o++] = ',';
+            out[o++] = '"';
+            for (const char *c = share_name(i); *c; c++) { if (*c == '"' || *c == '\\') out[o++] = '\\'; out[o++] = *c; }
+            out[o++] = '"';
+        }
+        out[o++] = ']';
+        head(fd, 200, "application/json", (long)o, "");
+        send_all(fd, out, o);
+        free(out);
+        return;
+    }
+    if (!strcmp(r->path, "/hearts/get")) {
+        char p[100], s[12] = "full";
+        if (!qget(r, "p", p, sizeof p)) { say(fd, 400, "no picture"); return; }
+        qget(r, "s", s, sizeof s);
+        int i = share_find(p);
+        if (i < 0) { say(fd, 404, "not found"); return; }
+        int mode = !strcmp(s, "half") ? 1 : !strcmp(s, "quarter") ? 2 : 0;
+        char h[200];
+        if (mode == 0) snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %ld\r\nConnection: close\r\n\r\n", share_size(i));
+        else snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nConnection: close\r\n\r\n");
+        if (!send_all(fd, h, strlen(h))) return;
+        int sfd = fd;
+        ESP_LOGI(TAG, "sending %s at %s", p, s);
+        share_stream(i, mode, share_sink, &sfd);
+        return;
+    }
+    say(fd, 404, "not found");
 }
 static void conn_task(void *arg) {
     int fd = (int)(intptr_t)arg;

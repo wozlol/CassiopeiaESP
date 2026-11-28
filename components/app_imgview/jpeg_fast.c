@@ -252,15 +252,21 @@ static inline uint16_t pack565(int r, int g, int b) {
     return (uint16_t)((v >> 8) | (v << 8));
 }
 
+static inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 typedef struct {
     jf_t *j;
     int den, n, mw, mh, mow, moh, ow, oh, x0, y0, mx0, mx1, my0;
     uint16_t *out;
+    uint8_t *out8;   // when set, 24 bit pixels go here instead
     int pred[3], x0d, y0d;
     const struct fast *F;   // tables for the quick way through blocks that are only skipped, NULL when there was no room for them
     int16_t coef[64];
     uint8_t blk[3][4][64];   // the blocks of one MCU, n by n samples each, by component
 } ctx_t;
+static inline void store_px(ctx_t *x, size_t i, int r, int g, int b) {
+    if (x->out8) { x->out8[i * 3] = clamp8(r); x->out8[i * 3 + 1] = clamp8(g); x->out8[i * 3 + 2] = clamp8(b); }
+    else x->out[i] = pack565(r, g, b);
+}
 
 static void ck_save(jf_t *j, int my, int mx, const int *pred) {
     if (!j->ck) return;
@@ -560,7 +566,7 @@ static void do_mcu(ctx_t *x, int mx, int my, int mcu) {
                 int ox = mx * x->mow + px - x->x0d;
                 if (ox < 0 || ox >= x->ow || mx * x->mw + px * x->den >= j->w) continue;
                 int Y = x->blk[0][py * j->c[0].h + px][0];
-                x->out[(size_t)oy * x->ow + ox] = j->nc == 1 ? pack565(Y, Y, Y) : pack565(Y + crr, Y - cgg, Y + cbb);
+                if (j->nc == 1) store_px(x, (size_t)oy * x->ow + ox, Y, Y, Y); else store_px(x, (size_t)oy * x->ow + ox, Y + crr, Y - cgg, Y + cbb);
             }
         }
         return;
@@ -578,11 +584,13 @@ static void do_mcu(ctx_t *x, int mx, int my, int mcu) {
             int Cb = (int)x->blk[1][cbi][(csy % n) * n + (csx % n)] - 128, Cr = (int)x->blk[2][cri][(csy % n) * n + (csx % n)] - 128;
             r = Y + ((91881 * Cr) >> 16); g = Y - ((22554 * Cb + 46802 * Cr) >> 16); b = Y + ((116130 * Cb) >> 16);
         }
-        x->out[(size_t)oy * x->ow + ox] = pack565(r, g, b);
+        store_px(x, (size_t)oy * x->ow + ox, r, g, b);
     }
 }
 
-static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) {
+static volatile int cancel_flag;   // set when the program is leaving, so decoding for later stops at the next row
+void jf_cancel(bool on) { cancel_flag = on; }
+static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out, uint8_t *out8) {
     if (!cos_ready) cos_init();
     if (den != 1 && den != 2 && den != 4 && den != 8) return false;
     ctx_t *x = heap_caps_calloc(1, sizeof *x, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -592,12 +600,12 @@ static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, u
     if (F) fast_build(F, j);
     x->F = F;
     x->j = j; x->den = den; x->n = 8 / den; x->mw = 8 * j->hmax; x->mh = 8 * j->vmax; x->mow = x->mw / den; x->moh = x->mh / den;
-    x->ow = rw / den; x->oh = rh / den; x->x0 = x0; x->y0 = y0; x->out = out; x->x0d = x0 / den; x->y0d = y0 / den;
+    x->ow = rw / den; x->oh = rh / den; x->x0 = x0; x->y0 = y0; x->out = out; x->out8 = out8; x->x0d = x0 / den; x->y0d = y0 / den;
     x->mx0 = x0 / x->mw; x->mx1 = (x0 + rw - 1) / x->mw; x->my0 = y0 / x->mh;
     int my1 = (y0 + rh - 1) / x->mh;
     if (x->mx1 >= j->mcux) x->mx1 = j->mcux - 1;
     if (my1 >= j->mcuy) my1 = j->mcuy - 1;
-    memset(out, 0, (size_t)x->ow * x->oh * 2);
+    memset(out8 ? (void *)out8 : (void *)out, 0, (size_t)x->ow * x->oh * (out8 ? 3 : 2));
     j->f = fopen(j->path, "rb");
     if (!j->f) { free(F); free(x); return false; }
     j->buf = heap_caps_malloc(JBUF, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -619,6 +627,7 @@ static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, u
             int cc = x->mx0 / CK_STEP;
             if (!ck_load(j, my, cc, x->pred)) { use_index = false; break; }
             int mx = cc * CK_STEP;
+            if (cancel_flag) { ok = false; break; }
             for (; mx <= x->mx1; mx++) do_mcu(x, mx, my, my * j->mcux + mx);
         }
     }
@@ -627,11 +636,12 @@ static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, u
         j->bn = j->bp = 0; j->buf_off = j->data_off; j->acc = 0; j->cnt = 0; j->eod = false; j->marker = 0; j->at_eof = false;
         x->pred[0] = x->pred[1] = x->pred[2] = 0;
         int mcu = 0;
-        for (int my = 0; my <= my1; my++) for (int mx = 0; mx < j->mcux; mx++, mcu++) {
+        for (int my = 0; my <= my1 && ok; my++) for (int mx = 0; mx < j->mcux; mx++, mcu++) {
+            if (cancel_flag) { ok = false; break; }
             if (whole && j->ck && mx % CK_STEP == 0) ck_save(j, my, mx, x->pred);
             do_mcu(x, mx, my, mcu);
         }
-        if (whole && j->ck) j->indexed = true;
+        if (ok && whole && j->ck) j->indexed = true;
     }
     fclose(j->f); j->f = NULL;
     free(j->buf); j->buf = NULL;
@@ -643,7 +653,13 @@ int jf_io_ms(const jf_t *j) { return (int)(j->io_us / 1000); }
 // The decoder keeps its buffer and file in the one structure, so two tasks must not use it at the same moment.
 bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) {
     while (__atomic_exchange_n(&j->busy, 1, __ATOMIC_ACQUIRE)) JF_PAUSE();
-    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, out);
+    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, out, NULL);
+    __atomic_store_n(&j->busy, 0, __ATOMIC_RELEASE);
+    return ok;
+}
+bool jf_region_rgb(jf_t *j, int den, int x0, int y0, int rw, int rh, uint8_t *out) {   // the same with 24 bit pixels, three bytes each
+    while (__atomic_exchange_n(&j->busy, 1, __ATOMIC_ACQUIRE)) JF_PAUSE();
+    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, NULL, out);
     __atomic_store_n(&j->busy, 0, __ATOMIC_RELEASE);
     return ok;
 }
