@@ -348,6 +348,7 @@ esp_err_t display_init(void) {
     theme = THEME_NEON;
     lock = xSemaphoreCreateMutex();
     tx_tokens = xSemaphoreCreateCounting(2, 2);
+    for (int i = 0; i < 2; i++) if (!rawbuf[i]) rawbuf[i] = heap_caps_malloc((size_t)W * RAW_ROWS * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);   // made now, while there is room: later the radio and the tunnel have used the fast memory and a picture could not be drawn
     spi_bus_config_t bus = {.mosi_io_num = BOARD_LCD_MOSI, .miso_io_num = -1, .sclk_io_num = BOARD_LCD_SCLK, .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = W * 32 * 2};
     ESP_ERROR_CHECK(spi_bus_initialize(BOARD_LCD_HOST, &bus, SPI_DMA_CH_AUTO));
     esp_lcd_panel_io_handle_t io;

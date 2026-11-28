@@ -11,6 +11,8 @@
 #include "vterm.h"
 #include "vtkeys.h"
 #include "esp_timer.h"
+#include "esp_log.h"
+#include "sdcard.h"
 #include "esp_task_wdt.h"
 #include "app_camera.h"
 #include "app_files.h"
@@ -46,7 +48,8 @@ static void fb_text(uint16_t *fb, int x, int y, const char *s, uint16_t color) {
 // Draws one screen of Share hearts: a QR code on the right and a few lines of text on the left.
 static void share_draw(const char *head, const char *l1, const char *l2, const char *l3, const char *code, const char *foot) {
     uint16_t *fb = heap_caps_calloc(480 * 320, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!fb) return;
+    if (!fb) { ESP_LOGW("share", "no memory for the screen"); return; }
+    ESP_LOGW("share", "drawing: %s", head);
     fb_text(fb, 12, 8, head, 0xFFFF);
     fb_text(fb, 12, 40, l1, 0xFFFF);
     fb_text(fb, 12, 62, l2, 0xFFFF);
@@ -68,8 +71,11 @@ static void share_draw(const char *head, const char *l1, const char *l2, const c
 // Share hearts: the web tool serves the hearted pictures to a phone. On a Wi-Fi network both are on, the screen shows one QR code with the address.
 // Without one the handheld makes its own network and shows two codes in a row: the first joins it, the second opens the page.
 static int share_screen(void) {
+    ESP_LOGW("share", "screen opened, card %s", sdcard_ok() ? "mounted" : "not mounted");
+    if (!sdcard_ok()) sdcard_mount();
     share_draw("Share hearts", "Looking for hearts...", "", "", NULL, "Esc stops");
     int count = share_scan();
+    ESP_LOGW("share", "%d hearted pictures", count);
     if (count == 0) {
         share_draw("Share hearts", "No hearted pictures yet.", "Heart some with Space,", "then share again.", NULL, "Esc goes back");
         for (;;) {
