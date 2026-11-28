@@ -98,9 +98,11 @@ static void slide_start(int secs) {
 static void slide_prompt(void) { char n[24]; snprintf(n, sizeof n, "T %s_ s/m", slide_buf); imgview_note(n); }
 static int pic_idx;
 // thumbnails: the pictures of the folder, 4 across, scrolled by dragging
-#define TCOLS 4
-#define TCW 120
-#define TCH 106
+static int tlevel;   // 0 the size thumbnails started with, 1 and 2 are each a quarter smaller
+static const int TL_COLS[3] = {4, 5, 7}, TL_W[3] = {120, 96, 68}, TL_H[3] = {106, 85, 60};
+#define TCOLS (TL_COLS[tlevel])
+#define TCW (TL_W[tlevel])
+#define TCH (TL_H[tlevel])
 #define TIW 116
 #define TIH 102
 #define TMAX_KEEP 96
@@ -398,10 +400,16 @@ static void thumbs_draw(void) {
             int sy = cy + y;
             if (sy < 0 || sy >= 320) continue;
             uint16_t *dst = tscreen + (size_t)sy * 480 + cx + 2;
-            if (tthumb[i]) { if (y - 2 < TIH) memcpy(dst, tthumb[i] + (size_t)(y - 2) * TIW, TIW * 2); }
-            else for (int x = 0; x < TIW; x++) dst[x] = tfail[i] ? 0x0000 : 0x0821;   // dark gray while it waits, black when it could not be made
+            if (tthumb[i]) {
+                if (tlevel == 0) { if (y - 2 < TIH) memcpy(dst, tthumb[i] + (size_t)(y - 2) * TIW, TIW * 2); }
+                else {   // smaller: the picked samples of the same little picture
+                    int sy2 = (y - 2) * TIH / (TCH - 4);
+                    for (int x = 0; x < TCW - 4; x++) dst[x] = tthumb[i][(size_t)sy2 * TIW + x * TIW / (TCW - 4)];
+                }
+            }
+            else for (int x = 0; x < TCW - 4; x++) dst[x] = tfail[i] ? 0x0000 : 0x0821;   // dark gray while it waits, black when it could not be made
         }
-        if (ents[tpics[i]].heart) imgview_draw_heart(tscreen, 480, 320, cx + TCW - 9 * 2 - 8, cy + 8, 2);
+        if (ents[tpics[i]].heart) imgview_draw_heart(tscreen, 480, 320, cx + TCW - 9 * (tlevel ? 1 : 2) - 6, cy + 6, tlevel ? 1 : 2);
         if (i == tsel) {   // a white frame around the selected one
             for (int x = 0; x < TCW; x++) for (int t = 0; t < 2; t++) {
                 int yt = cy + t, yb = cy + TCH - 1 - t;
@@ -717,8 +725,15 @@ static void handle_key(a11_event_t ev) {
         case ST_THUMBS: {
             char tc = a11_hid_to_char(code, shift, false);
             // Alt or Ctrl with Up and Down is a page, Alt with Left and Right is the start and the end, as everywhere else
-            if ((alt || ctrl) && code == HID_UP) code = HID_PGUP;
-            else if ((alt || ctrl) && code == HID_DOWN) code = HID_PGDN;
+            if (ctrl && (code == HID_DOWN || code == HID_UP || code == HID_ENTER)) {   // the size of the thumbnails: two steps smaller, and back
+                if (code == HID_DOWN && tlevel < 2) tlevel++;
+                else if (code == HID_UP && tlevel > 0) tlevel--;
+                else if (code == HID_ENTER) tlevel = (tlevel + 1) % 3;
+                thumbs_scroll_to_sel();
+                break;
+            }
+            if (alt && code == HID_UP) code = HID_PGUP;
+            else if (alt && code == HID_DOWN) code = HID_PGDN;
             else if (alt && code == HID_LEFT) { tsel = 0; thumbs_scroll_to_sel(); break; }
             else if (alt && code == HID_RIGHT) { tsel = ntp ? ntp - 1 : 0; thumbs_scroll_to_sel(); break; }
             else if (shift && (code == HID_LEFT || code == HID_RIGHT)) {   // on to the next picture with a heart
