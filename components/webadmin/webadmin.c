@@ -487,17 +487,14 @@ static void handle(int fd) {
 
 // ---- the page for a phone, only while Share hearts is on the screen of the handheld
 static const char HEARTS_PAGE[] =
-"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Hearts</title>"
-"<style>body{font:17px system-ui,sans-serif;margin:16px;line-height:1.4}button,select{font:inherit;padding:8px 14px;margin:4px 0}a{display:block;padding:7px 0;word-break:break-all}</style>"
-"<h2>Hearted pictures</h2><div>Size <select id=sz><option value=full>Full, as taken</option><option value=half>Half</option><option value=quarter>Quarter</option></select> "
-"<button id=all>Save all</button></div><div id=st>Looking...</div><div id=ls></div>"
-"<script>var L=[],sz=document.getElementById('sz'),st=document.getElementById('st'),ls=document.getElementById('ls');"
-"function u(p){return '/hearts/get?s='+sz.value+'&p='+encodeURIComponent(p)}"
-"function show(){ls.innerHTML=L.map(function(p){return '<a href=\"'+u(p)+'\" download=\"'+p.split('/').pop()+'\">'+p+'</a>'}).join('');st.textContent=L.length+' pictures. Tap one to save it, or Save all.'}"
-"fetch('/hearts/list').then(function(r){return r.json()}).then(function(j){L=j;show()});sz.onchange=show;"
-"document.getElementById('all').onclick=function(){var i=0;(function next(){if(i>=L.length){st.textContent='Done, '+L.length+' pictures';return}"
-"st.textContent='Saving '+(i+1)+' of '+L.length;var a=document.createElement('a');a.href=u(L[i]);a.download=L[i].split('/').pop();document.body.appendChild(a);a.click();a.remove();i++;"
-"setTimeout(next,sz.value=='full'?4000:7000)})()};</script>";
+"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Hearts</title>\n"
+"<style>body{font:17px system-ui,sans-serif;margin:14px;line-height:1.4}select{font:inherit;padding:8px 12px}img{width:100%;border-radius:8px;display:block;background:#ddd;min-height:120px}.p{margin:18px 0}.n{color:#666;font-size:14px;word-break:break-all}</style>\n"
+"<h2>Hearted pictures</h2><div>Size <select id=sz><option value=quarter>Quarter</option><option value=half>Half</option><option value=full>Full, as taken</option></select></div>\n"
+"<p id=st>Looking...</p><p><b>To put one in Photos:</b> touch and hold the picture, then choose Add to Photos (on Android, Download image).</p><div id=ls></div>\n"
+"<script>var L=[],sz=document.getElementById('sz'),st=document.getElementById('st'),ls=document.getElementById('ls');\n"
+"function u(p){return '/hearts/get?s='+sz.value+'&p='+encodeURIComponent(p)}\n"
+"function show(){ls.innerHTML=L.map(function(p,i){return '<div class=p><div class=n>'+(i+1)+' of '+L.length+'  '+p+'</div><img loading=lazy src=\"'+u(p)+'\"></div>'}).join('');st.textContent=L.length+' pictures. The first ones load as you scroll.'}\n"
+"fetch('/hearts/list').then(function(r){return r.json()}).then(function(j){L=j;show()});sz.onchange=show;</script>\n";
 static int share_sink(void *ctx, const uint8_t *d, size_t n) { return send_all(*(int *)ctx, d, n) ? 0 : 1; }
 static void api_hearts(int fd, const req_t *r) {
     if (!share_active()) { say(fd, 404, "not found"); return; }
