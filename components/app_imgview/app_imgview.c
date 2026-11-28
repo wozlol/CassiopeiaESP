@@ -168,8 +168,23 @@ static int glyph_of(char c) {
 static int64_t label_t;
 static bool quiet_labels;   // no notes on the picture, for a change the person did not ask for with a key
 void imgview_set_quiet(bool q) { quiet_labels = q; }
+// A tiny hourglass in the lower left corner, shown instead of any word while a picture loads.
+static void hourglass(void) {
+    static const uint8_t HG[9] = {0x7F, 0x41, 0x22, 0x14, 0x08, 0x14, 0x2A, 0x5D, 0x7F};   // 7 wide, 9 high
+    enum { SC = 2, PAD = 4, W = 7 * SC + 2 * PAD, H = 9 * SC + 2 * PAD };
+    uint16_t *px = heap_caps_malloc((size_t)W * H * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!px) return;
+    for (int i = 0; i < W * H; i++) px[i] = 0;
+    for (int r = 0; r < 9; r++) for (int c = 0; c < 7; c++) if (HG[r] & (0x40 >> c))
+        for (int dy = 0; dy < SC; dy++) for (int dx = 0; dx < SC; dx++) px[(PAD + r * SC + dy) * W + PAD + c * SC + dx] = 0xFFFF;
+    display_raw(true);
+    display_draw_pixels(6, SH - H - 6, W, H, px);
+    free(px);
+    label_t = esp_timer_get_time();
+}
 static void label(const char *txt) {
     if (quiet_labels) return;
+    if (!strncmp(txt, "Loading", 7)) { hourglass(); return; }
     enum { SC = 3, GAP = 1, PAD = 8 };
     int n = (int)strlen(txt), cells = n < 12 ? 12 : n, lead = (cells - n) / 2;   // the box is never narrower than 12 letters, so a short note covers the edges of an earlier one
     int w = cells * (5 + GAP) * SC + 2 * PAD, h = 7 * SC + 2 * PAD;
