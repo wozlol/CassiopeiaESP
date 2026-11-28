@@ -7,6 +7,13 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "jpeg_fast.h"
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#define JF_PAUSE() vTaskDelay(1)
+#else
+#define JF_PAUSE() ((void)0)
+#endif
 
 typedef struct { int id, h, v, tq, dct, act, bw; uint8_t *pad; } comp_t;
 typedef struct { uint16_t lut[512]; int maxcode[18], mincode[18], valptr[18]; uint8_t val[256]; bool ok; } huff_t;
@@ -30,6 +37,7 @@ struct jf {
     int bn, bp;
     int64_t io_us;  // time spent in reads from the card during the last pass
     uint32_t acc; int cnt;
+    volatile int busy;   // a task is decoding with this one, a second one waits its turn
     bool at_eof;    // the end of the file was read into the buffer
     bool eod;       // a marker or the end of the file was reached
     int marker;     // the marker that stopped the data, 0 for none
@@ -437,7 +445,7 @@ static void do_mcu(ctx_t *x, int mx, int my, int mcu) {
     }
 }
 
-bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) {
+static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) {
     if (!cos_ready) cos_init();
     if (den != 1 && den != 2 && den != 4 && den != 8) return false;
     ctx_t *x = heap_caps_calloc(1, sizeof *x, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -495,3 +503,10 @@ bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) 
     return ok;
 }
 int jf_io_ms(const jf_t *j) { return (int)(j->io_us / 1000); }
+// The decoder keeps its buffer and file in the one structure, so two tasks must not use it at the same moment.
+bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) {
+    while (__atomic_exchange_n(&j->busy, 1, __ATOMIC_ACQUIRE)) JF_PAUSE();
+    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, out);
+    __atomic_store_n(&j->busy, 0, __ATOMIC_RELEASE);
+    return ok;
+}

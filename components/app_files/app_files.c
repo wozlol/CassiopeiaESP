@@ -66,6 +66,18 @@ static int nc_sel;     // the choice on the no card screen
 static bool ejected;   // the card was let go on purpose, the screen says it can be taken out
 static void (*sound_handler)(const char *path);
 void files_set_sound_handler(void (*h)(const char *path)) { sound_handler = h; }
+static QueueHandle_t kq;          // the key queue of this run of the file manager
+// Presses of the same arrow that are already waiting are taken now, one picture each, so pictures in between are never decoded.
+static int queued_flips(uint16_t code) {
+    int extra = 0;
+    a11_event_t e;
+    while (kq && xQueuePeek(kq, &e, 0) == pdTRUE) {
+        if (e.code != code) break;
+        xQueueReceive(kq, &e, 0);
+        if (e.down) extra++;
+    }
+    return extra;
+}
 static int slide_secs;            // 0: no slide show, else the seconds each picture stays
 static int64_t slide_next_us;
 static bool slide_typing;         // the person is typing their own time
@@ -708,6 +720,7 @@ static void handle_key(a11_event_t ev) {
             if (act == IV_NEXT || act == IV_PREV) {
                 int dir = act == IV_PREV ? -1 : 1;
                 int n = next_picture(pic_idx, dir);
+                for (int more = queued_flips(code); more > 0 && n != pic_idx; more--) { int m = next_picture(n, dir); if (m == n) break; n = m; }   // pressed again before this one showed: go past
                 if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, dir)) { leave_picture(); msg_show("%s", imgview_error()); } }
                 if (slide_secs) slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;   // a flip by hand starts the wait again
             }
@@ -772,6 +785,7 @@ static void handle_touch(touch_event_t te) {
 
 static bool ejected_hold(void) { return ejected; }   // after an eject nothing is mounted again until a key is pressed, so the card can be taken out safely
 app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
+    kq = q;
     quit_app = APP_NONE;
     shift = ctrl = alt = gui = gui_tap = false;
     state = ST_LIST;

@@ -222,7 +222,7 @@ static void free_all(void) { free_rasters(); if (gifd) { gif_close(gifd); gifd =
 // ---------- the pictures kept ready ----------
 // For each big camera picture that was looked at or is about to be: the decoder with its index and the small copy of the whole picture. Coming
 // back to one, or flipping to the next, then needs no decoding. A task makes the ones next to the picture on screen while it is looked at.
-struct pc_s { char path[260]; jf_t *jf; int w, h, orient; uint16_t *ov; int ovw, ovh; int64_t used; volatile int state; };   // state: 0 free, 1 being made, 2 ready
+struct pc_s { char path[260]; jf_t *jf; int w, h, orient; uint16_t *ov; int ovw, ovh; int64_t used; volatile int state; volatile int making; };   // state: 0 free, 1 being made, 2 ready. making: a task is on its small copy right now
 #define PC_N 6
 #define PC_MAX_OV (3 * 1024 * 1024)   // the small copies together
 static pc_t pcs[PC_N];
@@ -235,7 +235,7 @@ static pc_t *pc_slot(void) {   // a free place, or the one used least recently t
     pc_t *best = NULL;
     for (int i = 0; i < PC_N; i++) {
         if (!pcs[i].state) return &pcs[i];
-        if (pcs[i].state == 2 && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
+        if (pcs[i].state == 2 && !pcs[i].making && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
     }
     if (best) pc_drop(best);
     return best;
@@ -243,7 +243,7 @@ static pc_t *pc_slot(void) {   // a free place, or the one used least recently t
 static void pc_trim(void) {   // keep the small copies within their share of memory
     while (pc_bytes() > PC_MAX_OV) {
         pc_t *best = NULL;
-        for (int i = 0; i < PC_N; i++) if (pcs[i].state == 2 && pcs[i].ov && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
+        for (int i = 0; i < PC_N; i++) if (pcs[i].state == 2 && !pcs[i].making && pcs[i].ov && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
         if (!best) break;
         free(best->ov); best->ov = NULL;
     }
@@ -267,14 +267,22 @@ static bool pc_open(pc_t *e, const char *path) {
     return true;
 }
 static bool pc_make_ov(pc_t *e) {   // the whole picture at one eighth. This pass also makes the index
+    for (;;) {   // only one task works on a picture at a time, a second one waits and then finds it done
+        xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+        if (e->ov) { xSemaphoreGiveRecursive(pc_lock); return true; }
+        if (!e->making) { e->making = 1; xSemaphoreGiveRecursive(pc_lock); break; }
+        xSemaphoreGiveRecursive(pc_lock);
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
     int rw = (e->w / 8) * 8, rh = (e->h / 8) * 8;
     uint16_t *px = heap_caps_malloc((size_t)(rw / 8) * (rh / 8) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!px) return false;
+    if (!px) { e->making = 0; return false; }
     int64_t t0 = esp_timer_get_time();
-    if (!jf_region(e->jf, 8, 0, 0, rw, rh, px)) { free(px); return false; }
+    if (!jf_region(e->jf, 8, 0, 0, rw, rh, px)) { free(px); e->making = 0; return false; }
     ESP_LOGI(TAG, "%s: whole picture at 1/8 and the index in %lld ms, %d ms of that reading the card", e->path, (long long)((esp_timer_get_time() - t0) / 1000), jf_io_ms(e->jf));
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
     e->ov = px; e->ovw = rw / 8; e->ovh = rh / 8;
+    e->making = 0;
     pc_trim();
     xSemaphoreGiveRecursive(pc_lock);
     return true;
@@ -321,7 +329,7 @@ static void preload_task(void *arg) {
                 if (!e) {
                     e = pc_slot();
                     if (e) { e->state = 1; snprintf(e->path, sizeof e->path, "%s", path); mine = true; }
-                } else if (e->state != 2 || e->ov) e = NULL;   // there already, or another task is on it
+                } else if (e->state != 2 || e->ov || e->making) e = NULL;   // there already, or another task is on it
                 xSemaphoreGiveRecursive(pc_lock);
                 if (!e) continue;
                 if (mine && !pc_open(e, path)) { xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY); memset(e, 0, sizeof *e); xSemaphoreGiveRecursive(pc_lock); continue; }
@@ -350,7 +358,7 @@ void imgview_cache_free(void) {
     for (int i = 0; i < 100; i++) {   // let a picture that is being made finish
         bool busy = false;
         xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
-        for (int k = 0; k < PC_N; k++) if (pcs[k].state == 1) busy = true;
+        for (int k = 0; k < PC_N; k++) if (pcs[k].state == 1 || pcs[k].making) busy = true;
         xSemaphoreGiveRecursive(pc_lock);
         if (!busy) break;
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -1201,7 +1209,7 @@ void imgview_forget(const char *path) {
     pc_init();
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
     pc_t *e = pc_find(path);
-    if (e && e->state == 2 && e != cur) pc_drop(e);
+    if (e && e->state == 2 && !e->making && e != cur) pc_drop(e);
     xSemaphoreGiveRecursive(pc_lock);
 }
 
