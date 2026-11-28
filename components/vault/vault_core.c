@@ -13,6 +13,11 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+static SemaphoreHandle_t vmx;
+#define VLOCK() do { if (!vmx) vmx = xSemaphoreCreateRecursiveMutex(); xSemaphoreTakeRecursive(vmx, portMAX_DELAY); } while (0)
+#define VUNLOCK() xSemaphoreGiveRecursive(vmx)
 #define RANDOM(b, n) esp_fill_random(b, n)
 static void *big_alloc(size_t n) { void *p = heap_caps_aligned_alloc(8, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); return p ? p : heap_caps_aligned_alloc(8, n, MALLOC_CAP_8BIT); }
 #else
@@ -21,11 +26,14 @@ static void *big_alloc(size_t n) { void *p = heap_caps_aligned_alloc(8, n, MALLO
 static void RANDOM(void *b, size_t n) { int f = open("/dev/urandom", O_RDONLY); if (read(f, b, n) != (ssize_t)n) abort(); close(f); }
 static void *big_alloc(size_t n) { return aligned_alloc(8, (n + 7) & ~7u); }
 #define ESP_LOGI(t, ...) ((void)0)
+#define VLOCK() ((void)0)
+#define VUNLOCK() ((void)0)
 #endif
 
 #define ARGON_M 4096   // kilobytes of memory
 #define ARGON_T 3      // passes
-typedef struct { char name[200]; uint64_t size; uint8_t id[8]; } rec_t;
+#define MAXREC 6000   // the list is made once at this size, so readers never see it move
+typedef struct { char name[120]; uint64_t size; uint8_t id[8]; } rec_t;
 static char dir[160] = VAULT_DIR;
 static rec_t *recs;
 static int nrecs;
@@ -48,8 +56,11 @@ uint64_t vault_file_size(int i) { return is_open && i >= 0 && i < nrecs ? recs[i
 int vault_find(const char *name) { if (is_open) for (int i = 0; i < nrecs; i++) if (!strcmp(recs[i].name, name)) return i; return -1; }
 
 void vault_lock(void) {
+    VLOCK();
+    is_open = false;
     crypto_wipe(kf, sizeof kf); crypto_wipe(ki, sizeof ki);
-    free(recs); recs = NULL; nrecs = 0; is_open = false;
+    free(recs); recs = NULL; nrecs = 0;
+    VUNLOCK();
 }
 
 static bool derive(const char *pw, const uint8_t salt[16], uint32_t m, uint32_t t, uint8_t k1[32], uint8_t k2[32]) {
@@ -100,7 +111,7 @@ static bool load_index(void) {
     char pi[200];
     path_of(pi, sizeof pi, "i");
     FILE *f = fopen(pi, "rb");
-    if (!f) { free(recs); recs = NULL; nrecs = 0; return true; }   // nothing was put in yet
+    if (!f) { free(recs); recs = calloc(MAXREC, sizeof *recs); nrecs = 0; return recs != NULL; }   // nothing was put in yet
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -114,8 +125,8 @@ static bool load_index(void) {
         const uint8_t *p = plain, *end = plain + (sz - 40);
         uint32_t c;
         memcpy(&c, p, 4); p += 4;
-        recs = calloc(c ? c : 1, sizeof *recs);
-        ok = recs != NULL;
+        recs = calloc(MAXREC, sizeof *recs);
+        ok = recs != NULL && c <= MAXREC;
         for (uint32_t i = 0; ok && i < c; i++) {
             uint16_t nl;
             if (p + 18 > end) { ok = false; break; }
@@ -160,8 +171,9 @@ bool vault_create(const char *pw) {
     FILE *f = fopen(p, "wb");
     bool ok = f && fwrite(hd, 1, sizeof hd, f) == sizeof hd;
     if (f) fclose(f);
-    is_open = ok;
-    if (ok) ok = save_index();
+    recs = calloc(MAXREC, sizeof *recs);
+    is_open = ok && recs != NULL;
+    if (is_open) ok = save_index(); else ok = false;
     if (!ok) vault_lock();
     return ok;
 }
@@ -258,10 +270,11 @@ bool vault_put_write(vf_t *f, const void *data, size_t n) {
     return true;
 }
 bool vault_put_end(vf_t *f, bool ok) {
+    VLOCK();
     fclose(f->f);
     f->f = NULL;
-    if (ok) ok = rename(f->tmp, f->final_path) == 0;
-    if (!ok) { remove(f->tmp); free(f); return false; }
+    if (ok) ok = is_open && rename(f->tmp, f->final_path) == 0;
+    if (!ok) { remove(f->tmp); free(f); VUNLOCK(); return false; }
     f->rec.size = f->pos;
     int old = vault_find(f->rec.name);   // the same name again replaces the file
     if (old >= 0) {
@@ -270,15 +283,23 @@ bool vault_put_end(vf_t *f, bool ok) {
         remove(op);
         recs[old] = f->rec;
     } else {
-        rec_t *n = realloc(recs, (size_t)(nrecs + 1) * sizeof *recs);
-        if (!n) { remove(f->final_path); free(f); return false; }
-        recs = n;
-        recs[nrecs++] = f->rec;
+        if (nrecs >= MAXREC) { remove(f->final_path); free(f); VUNLOCK(); return false; }
+        recs[nrecs] = f->rec;
+        nrecs++;
     }
     free(f);
-    return save_index();
+    bool saved = save_index();
+    VUNLOCK();
+    return saved;
 }
+static bool vault_remove_locked(int i);
 bool vault_remove(int i) {
+    VLOCK();
+    bool done = vault_remove_locked(i);
+    VUNLOCK();
+    return done;
+}
+static bool vault_remove_locked(int i) {
     if (!is_open || i < 0 || i >= nrecs) return false;
     char p[220];
     file_path(p, sizeof p, recs[i].id);

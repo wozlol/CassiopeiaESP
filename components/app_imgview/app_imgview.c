@@ -18,6 +18,7 @@
 #include "jpeg_decoder.h"
 #include "miniz.h"
 #include "settings.h"
+#include "vault.h"
 #include "rom/tjpgd.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -315,9 +316,76 @@ static bool pc_open(pc_t *e, const char *path) {
 typedef struct { uint32_t magic, key, ckn; uint16_t w, h, ovw, ovh, cks; } qhdr_t;
 static int quick_mode(void) { int m = settings_get("quickcopy", 1); return m < 0 ? 0 : m > 2 ? 2 : m; }   // 0 none, 1 an eighth, 2 an eighth and a quarter
 static bool quick_on(void) { return quick_mode() != 0; }
-static bool vault_path(const char *p) { return !strncmp(p, "/sdcard/.vault", 14); }   // nothing made from a vault picture is ever written to the card
+static bool vault_path(const char *p) { return !strncmp(p, "/sdcard/.vault/", 15); }   // a picture inside the vault: its copies are kept inside the vault
 // The usual guard against filling a card: the free space is looked at once in a while, not at every write, the amount written since is counted off,
 // and the copies stop when less than ten megabytes are left. A write that fails stops them for a minute.
+
+// ---- Where the copies are kept. Next to the pictures on the card, in a hidden folder. For a picture inside the vault they are kept inside the
+// vault, encrypted like the picture, under a folder name that starts with a dot so they never show in a list.
+typedef struct cio { FILE *f; vf_t *v; uint64_t pos; char tmp[96], fin[80]; } cio_t;
+static bool vault_name_of(const char *src, char kind, char *out, size_t cap) {
+    const char *rel = src + 15;   // after /sdcard/.vault/
+    const char *slash = strrchr(rel, '/');
+    int n;
+    if (slash) n = snprintf(out, cap, "%.*s/.cache/%s.%c", (int)(slash - rel), rel, slash + 1, kind);
+    else n = snprintf(out, cap, ".cache/%s.%c", rel, kind);
+    return n > 0 && (size_t)n < cap && n < 120;
+}
+static bool cio_exists(const char *src, uint32_t key, char kind) {
+    if (vault_path(src)) { char vn[160]; return vault_name_of(src, kind, vn, sizeof vn) && vault_find(vn) >= 0; }
+    char p[64]; struct stat st;
+    snprintf(p, sizeof p, QDIR "/%08lx.%c", (unsigned long)key, kind);
+    return stat(p, &st) == 0;
+}
+static cio_t *cio_ropen(const char *src, uint32_t key, char kind) {
+    cio_t *c = calloc(1, sizeof *c);
+    if (!c) return NULL;
+    if (vault_path(src)) {
+        char vn[160];
+        int i = vault_name_of(src, kind, vn, sizeof vn) ? vault_find(vn) : -1;
+        c->v = i >= 0 ? vault_open(i) : NULL;
+    } else {
+        snprintf(c->fin, sizeof c->fin, QDIR "/%08lx.%c", (unsigned long)key, kind);
+        c->f = fopen(c->fin, "rb");
+    }
+    if (!c->f && !c->v) { free(c); return NULL; }
+    return c;
+}
+static size_t cio_fread(void *buf, size_t sz, size_t n, cio_t *c) {
+    if (c->f) return fread(buf, sz, n, c->f);
+    ssize_t g = vault_read(c->v, c->pos, buf, sz * n);
+    if (g < 0) return 0;
+    c->pos += (uint64_t)g;
+    return (size_t)g / sz;
+}
+static void cio_rclose(cio_t *c) { if (c->f) fclose(c->f); else vault_close(c->v); free(c); }
+static cio_t *cio_wopen(const char *src, uint32_t key, char kind) {
+    cio_t *c = calloc(1, sizeof *c);
+    if (!c) return NULL;
+    if (vault_path(src)) {
+        char vn[160];
+        c->v = vault_name_of(src, kind, vn, sizeof vn) ? vault_put_begin(vn) : NULL;
+    } else {
+        mkdir(QDIR, 0777);
+        snprintf(c->fin, sizeof c->fin, QDIR "/%08lx.%c", (unsigned long)key, kind);
+        snprintf(c->tmp, sizeof c->tmp, "%s.tmp", c->fin);
+        c->f = fopen(c->tmp, "wb");
+    }
+    if (!c->f && !c->v) { free(c); return NULL; }
+    return c;
+}
+static size_t cio_fwrite(const void *buf, size_t sz, size_t n, cio_t *c) {
+    if (c->f) return fwrite(buf, sz, n, c->f);
+    return vault_put_write(c->v, buf, sz * n) ? n : 0;
+}
+static bool cio_wclose(cio_t *c, bool ok) {
+    if (c->f) {
+        fclose(c->f);
+        if (ok) { remove(c->fin); ok = rename(c->tmp, c->fin) == 0; } else remove(c->tmp);
+    } else ok = vault_put_end(c->v, ok);
+    free(c);
+    return ok;
+}
 static int64_t room_checked_us, room_blocked_until;
 static int64_t room_left = -1;
 static bool cache_room(size_t need) {
@@ -338,56 +406,44 @@ static void cache_failed(void) { room_blocked_until = esp_timer_get_time() + 600
 // The quarter size copy of the whole picture, for zooms that are not past a quarter.
 typedef struct { uint32_t magic, key; uint16_t w, h, rw, rh; } rhdr_t;
 #define RMAGIC 0x31525721u
-static void r_path(const pc_t *e, char *out, size_t cap, bool tmp) { snprintf(out, cap, QDIR "/%08lx.%c", (unsigned long)e->key, tmp ? 'u' : 'r'); }
-static bool r_exists(const pc_t *e) { char p[64]; struct stat st; r_path(e, p, sizeof p, false); return stat(p, &st) == 0; }
+static bool r_exists(const pc_t *e) { return cio_exists(e->path, e->key, 'r'); }
 static bool r_load(pc_t *e) {   // into the entry's saved part, as a whole picture at one quarter
-    if (vault_path(e->path)) return false;
-    char p[64];
-    r_path(e, p, sizeof p, false);
-    FILE *f = fopen(p, "rb");
+    cio_t *f = cio_ropen(e->path, e->key, 'r');
     if (!f) return false;
     rhdr_t h;
     int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
-    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == RMAGIC && h.key == e->key && h.w == e->w && h.h == e->h && h.rw == rw / 4 && h.rh == rh / 4;
+    bool ok = cio_fread(&h, sizeof h, 1, f) == 1 && h.magic == RMAGIC && h.key == e->key && h.w == e->w && h.h == e->h && h.rw == rw / 4 && h.rh == rh / 4;
     uint16_t *px = ok ? heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
-    ok = px && fread(px, 2, (size_t)(rw / 4) * (rh / 4), f) == (size_t)(rw / 4) * (rh / 4);
-    fclose(f);
+    ok = px && cio_fread(px, 2, (size_t)(rw / 4) * (rh / 4), f) == (size_t)(rw / 4) * (rh / 4);
+    cio_rclose(f);
     if (!ok) { free(px); return false; }
     free(e->win);
     e->win = px; e->winw = rw / 4; e->winh = rh / 4; e->wind = 4; e->winx0 = e->winy0 = 0;
     return true;
 }
 static void r_make(pc_t *e) {   // decodes the whole picture at a quarter and keeps it on the card
-    if (vault_path(e->path) || quick_mode() < 2 || r_exists(e) || !cache_room((size_t)(e->w / 4) * (e->h / 4) * 2 + 64)) return;
+    if (quick_mode() < 2 || r_exists(e) || !cache_room((size_t)(e->w / 4) * (e->h / 4) * 2 + 64)) return;
     int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
     uint16_t *px = heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!px) return;
     if (jf_region(e->jf, 4, 0, 0, rw, rh, px)) {
-        char pt[64], pq[64];
-        r_path(e, pt, sizeof pt, true); r_path(e, pq, sizeof pq, false);
-        mkdir(QDIR, 0777);
-        FILE *f = fopen(pt, "wb");
+        cio_t *f = cio_wopen(e->path, e->key, 'r');
         if (f) {
             rhdr_t h = {RMAGIC, e->key, (uint16_t)e->w, (uint16_t)e->h, (uint16_t)(rw / 4), (uint16_t)(rh / 4)};
             size_t n = (size_t)(rw / 4) * (rh / 4);
-            bool ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(px, 2, n, f) == n;
-            fclose(f);
-            if (ok) { remove(pq); rename(pt, pq); } else { remove(pt); cache_failed(); }
+            bool ok = cio_fwrite(&h, sizeof h, 1, f) == 1 && cio_fwrite(px, 2, n, f) == n;
+            if (!cio_wclose(f, ok)) cache_failed();
         }
     }
     free(px);
 }
-static void q_path(const pc_t *e, char *out, size_t cap, bool tmp) { snprintf(out, cap, QDIR "/%08lx.%c", (unsigned long)e->key, tmp ? 't' : 'q'); }
-static bool q_exists(const pc_t *e) { char p[64]; struct stat st; q_path(e, p, sizeof p, false); return stat(p, &st) == 0; }
+static bool q_exists(const pc_t *e) { return cio_exists(e->path, e->key, 'q'); }
 static bool q_load(pc_t *e, uint16_t **px_out) {
-    if (vault_path(e->path)) return false;
-    char p[64];
-    q_path(e, p, sizeof p, false);
-    FILE *f = fopen(p, "rb");
+    cio_t *f = cio_ropen(e->path, e->key, 'q');
     if (!f) return false;
     size_t ovw = (size_t)(e->w / 8 * 8) / 8, ovh = (size_t)(e->h / 8 * 8) / 8, n = jf_index_count(e->jf), cks = jf_index_ck_size();
     qhdr_t h;
-    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == QMAGIC && h.key == e->key && h.w == e->w && h.h == e->h && h.ovw == ovw && h.ovh == ovh && h.ckn == n && h.cks == cks;
+    bool ok = cio_fread(&h, sizeof h, 1, f) == 1 && h.magic == QMAGIC && h.key == e->key && h.w == e->w && h.h == e->h && h.ovw == ovw && h.ovh == ovh && h.ckn == n && h.cks == cks;
     uint16_t *px = NULL;
     void *ck = NULL;
     uint8_t *set = NULL;
@@ -395,9 +451,9 @@ static bool q_load(pc_t *e, uint16_t **px_out) {
         px = heap_caps_malloc(ovw * ovh * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ck = heap_caps_malloc(n * cks, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         set = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        ok = px && ck && set && fread(px, 2, ovw * ovh, f) == ovw * ovh && fread(ck, cks, n, f) == n && fread(set, 1, n, f) == n;
+        ok = px && ck && set && cio_fread(px, 2, ovw * ovh, f) == ovw * ovh && cio_fread(ck, cks, n, f) == n && cio_fread(set, 1, n, f) == n;
     }
-    fclose(f);
+    cio_rclose(f);
     if (ok) ok = jf_index_import(e->jf, ck, set);
     free(ck); free(set);
     if (!ok) { free(px); return false; }
@@ -405,23 +461,18 @@ static bool q_load(pc_t *e, uint16_t **px_out) {
     return true;
 }
 static void q_save(pc_t *e) {
-    if (vault_path(e->path)) return;
     if (!quick_on() || !e->ov || !jf_indexed(e->jf)) return;
     if (!cache_room((size_t)e->ovw * e->ovh * 2 + 200000)) return;
-    mkdir(QDIR, 0777);
     size_t n = jf_index_count(e->jf), cks = jf_index_ck_size();
     void *ck = heap_caps_malloc(n * cks, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint8_t *set = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    char pt[64], pq[64];
-    q_path(e, pt, sizeof pt, true); q_path(e, pq, sizeof pq, false);
     bool ok = ck && set && jf_index_export(e->jf, ck, set);
-    FILE *f = ok ? fopen(pt, "wb") : NULL;
+    cio_t *f = ok ? cio_wopen(e->path, e->key, 'q') : NULL;
     if (f) {
         qhdr_t h = {QMAGIC, e->key, (uint32_t)n, (uint16_t)e->w, (uint16_t)e->h, (uint16_t)e->ovw, (uint16_t)e->ovh, (uint16_t)cks};
         size_t ovn = (size_t)e->ovw * e->ovh;
-        ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(e->ov, 2, ovn, f) == ovn && fwrite(ck, cks, n, f) == n && fwrite(set, 1, n, f) == n;
-        fclose(f);
-        if (ok) { remove(pq); rename(pt, pq); } else { remove(pt); cache_failed(); }
+        ok = cio_fwrite(&h, sizeof h, 1, f) == 1 && cio_fwrite(e->ov, 2, ovn, f) == ovn && cio_fwrite(ck, cks, n, f) == n && cio_fwrite(set, 1, n, f) == n;
+        if (!cio_wclose(f, ok)) cache_failed();
     }
     free(ck); free(set);
 }
@@ -538,7 +589,6 @@ static void scan_folder(int gen) {
 }
 static void preload_task(void *arg);
 void imgview_scan_start(const char *dir, const char *current) {
-    if (vault_path(dir)) return;
     // starts making quick copies for the folder now, nearest the current picture first
     pc_init();
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
@@ -551,7 +601,6 @@ void imgview_scan_start(const char *dir, const char *current) {
     if (pre_task) xTaskNotifyGive(pre_task);
 }
 void imgview_scan_dir(const char *dir, const char *current) {
-    if (vault_path(dir)) { scan_dir[0] = 0; return; }
     snprintf(scan_dir, sizeof scan_dir, "%s", dir);
     snprintf(scan_cur, sizeof scan_cur, "%s", current);
 }
@@ -1556,30 +1605,27 @@ static uint32_t file_key(const char *path) {
     return k;
 }
 uint16_t *imgview_thumb(const char *path, int tw, int th) {
-    char qp[64];
-    snprintf(qp, sizeof qp, QDIR "/%08lx.b", (unsigned long)file_key(path));
+    uint32_t key = file_key(path);
     size_t n = (size_t)tw * th;
-    bool keep = quick_on() && !vault_path(path);
+    bool keep = quick_on();
     if (keep) {
-        FILE *f = fopen(qp, "rb");
+        cio_t *f = cio_ropen(path, key, 'b');
         if (f) {
-            uint16_t hd[2];
+            uint32_t hd[2];
             uint16_t *px = heap_caps_malloc(n * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            bool ok = px && fread(hd, 2, 2, f) == 2 && hd[0] == tw && hd[1] == th && fread(px, 2, n, f) == n;
-            fclose(f);
+            bool ok = px && cio_fread(hd, 4, 2, f) == 2 && hd[0] == (((uint32_t)tw << 16) | (uint32_t)th) && hd[1] == key && cio_fread(px, 2, n, f) == n;
+            cio_rclose(f);
             if (ok) return px;
             free(px);
         }
     }
     uint16_t *px = thumb_make(path, tw, th);
     if (px && keep && cache_room(n * 2 + 8)) {
-        mkdir(QDIR, 0777);
-        FILE *f = fopen(qp, "wb");
+        cio_t *f = cio_wopen(path, key, 'b');
         if (f) {
-            uint16_t hd[2] = {(uint16_t)tw, (uint16_t)th};
-            bool ok = fwrite(hd, 2, 2, f) == 2 && fwrite(px, 2, n, f) == n;
-            fclose(f);
-            if (!ok) { remove(qp); cache_failed(); }
+            uint32_t hd[2] = {((uint32_t)tw << 16) | (uint32_t)th, key};
+            bool ok = cio_fwrite(hd, 4, 2, f) == 2 && cio_fwrite(px, 2, n, f) == n;
+            if (!cio_wclose(f, ok)) cache_failed();
         }
     }
     return px;

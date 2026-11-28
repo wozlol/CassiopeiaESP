@@ -83,6 +83,7 @@ static DIR *v_opendir(const char *path) {
     for (int i = 0; i < vault_count(); i++) {
         const char *nm = vault_name(i);
         if (pl) { if (strncmp(nm, p, pl) || nm[pl] != '/') continue; nm += pl + 1; }
+        if (nm[0] == '.') continue;   // the copies kept for the pictures are never listed
         size_t len = strcspn(nm, "/");
         bool isdir = nm[len] == '/';
         if (len >= sizeof d->e[0].name) continue;

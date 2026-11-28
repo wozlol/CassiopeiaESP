@@ -322,7 +322,7 @@ static void hearts_toggle(int idx) {
     free(text); free(out);
 }
 static void browse(const char *dir) {
-    if (vault_unlocked() && strncmp(dir, VAULT_MOUNT, strlen(VAULT_MOUNT))) vault_lock();   // leaving the vault locks it
+    if (vault_unlocked() && strncmp(dir, VAULT_MOUNT, strlen(VAULT_MOUNT))) { imgview_cache_free(); vault_lock(); }   // leaving the vault locks it, after what was being made in the background is done
     if (!ents) ents = heap_caps_calloc(MAX_ENT, sizeof(ent_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     snprintf(cwd, sizeof cwd, "%s", dir);
     nents = 0; bsel = 0; btop = 0;
@@ -1087,8 +1087,8 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
     if (state == ST_THUMBS) thumbs_leave();
     if (quit_app != APP_SLEEP) camera_note_place(false);   // where the person was, for the next Ctrl and On
     if (state == ST_VRECV && receive_handler) receive_handler(false);
-    vault_lock();
     imgview_cache_free();
+    vault_lock();
     free(scr); free(back_buf);
     scr = back_buf = NULL;
     display_set_scrollbar(0, 0, 0);
