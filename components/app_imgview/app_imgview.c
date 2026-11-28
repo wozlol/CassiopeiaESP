@@ -1215,6 +1215,7 @@ void imgview_forget(const char *path) {
 
 void imgview_note(const char *t) { label(t); }
 void imgview_redraw(void) { if (is_open) render(); }
+bool imgview_animating(void) { return is_open && kind == K_GIF && gif_playing; }
 // Called often while a picture is open. Shows the next frame of an animation when it is time. True when the screen changed.
 bool imgview_tick(void) {
     if (!is_open || kind != K_GIF || !gif_playing) return false;

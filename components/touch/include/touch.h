@@ -15,3 +15,4 @@ typedef struct {
 bool touch_start(QueueHandle_t events);
 
 void touch_sleep(void);
+uint32_t touch_event_count(void);   // how many touch events were sent so far, to tell whether anyone touched the screen

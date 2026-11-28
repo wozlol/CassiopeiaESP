@@ -24,7 +24,9 @@
 #include "themes.h"
 #include "status_led.h"
 #include "touch.h"
+#include "app_icons.h"
 #include "app_imgview.h"
+#include "app_sleep.h"
 #include "app_status.h"
 #include "app_reader.h"
 #include "freertos/FreeRTOS.h"
@@ -180,6 +182,7 @@ static state_t menu_back = ST_BROWSE;
 static bool gui_tap;
 static void to_loader(void);
 static app_exit_t quit_app;   // set when the person leaves, the loop in reader_app then returns
+#define MENU_N 8
 static void draw_menu(void) {
     display_set_scrollbar(0, 0, 0);
     clear();
@@ -187,15 +190,27 @@ static void draw_menu(void) {
     { char bt[24]; app_battery_text(bt, sizeof bt); if (bt[0]) put(0, TC - (int)strlen(bt) - 1, bt, ATTR_REVERSE); }
     int cw, ch;
     display_cell_size(&cw, &ch);
-    char b[100];
-    put(2, 1, "Back to the terminal (restarts)", 0);
-    put(3, 1, "Open the loader (restarts)", 0);
-    snprintf(b, sizeof b, "Theme        < %s >", themes_get(theme_idx)->name); put(4, 1, b, 0);
-    snprintf(b, sizeof b, "Text size    < %dx%d, %dx%d cells >", cw, ch, cols, rows); put(5, 1, b, 0);
-    snprintf(b, sizeof b, "Brightness   < %d%% >", BRIGHT[bright_idx]); put(6, 1, b, 0);
-    put(7, 1, "Close", 0);
-    rowattr(2 + menu_sel, ATTR_REVERSE);
-    footer(" Up Down move   Left Right change   Enter select   GUI closes");
+    char items[MENU_N][100];
+    snprintf(items[0], sizeof items[0], "Back to the terminal (restarts)");
+    snprintf(items[1], sizeof items[1], "Open the loader (restarts)");
+    snprintf(items[2], sizeof items[2], "Theme        < %s >", themes_get(theme_idx)->name);
+    snprintf(items[3], sizeof items[3], "Text size    < %dx%d, %dx%d cells >", cw, ch, cols, rows);
+    snprintf(items[4], sizeof items[4], "Brightness   < %d%% >", BRIGHT[bright_idx]);
+    int sm = app_sleep_minutes(settings_get("libsleep", 0));
+    if (sm) snprintf(items[5], sizeof items[5], "Sleep after idle on battery   < %d min >", sm); else snprintf(items[5], sizeof items[5], "Sleep after idle on battery   < never >");
+    snprintf(items[6], sizeof items[6], "[%c] Do not sleep on USB power", settings_get("nosleepusb", 1) ? 'x' : ' ');
+    snprintf(items[7], sizeof items[7], "Close");
+    const char *hint = " Up Down move   Left Right change   Enter select   GUI closes";
+    last_foot_n = foot_n_for(hint);
+    int first = rows >= 12 ? 2 : 1;   // a blank row under the title when there is room
+    int vis = rows - first - last_foot_n;
+    if (vis < 1) vis = 1;
+    static int mtop;
+    fix_top(menu_sel, &mtop, vis, MENU_N);
+    display_set_scrollbar(mtop, vis, MENU_N);
+    for (int i = 0; i < vis && mtop + i < MENU_N; i++) put(first + i, 1, items[mtop + i], 0);
+    rowattr(first + menu_sel - mtop, ATTR_REVERSE);
+    footer(hint);
 }
 static void draw(void);
 
@@ -1045,16 +1060,12 @@ static void draw_browse(void) {
     else if (nents == 0) { int r = put_flow(2, 1, "No library on this card yet.", ATTR_BOLD); put_flow(r + 1, 1, "Copy the library folder onto the card from a computer, or send it over Wi-Fi from Mode 1. GUI opens the menu.", 0); }
     for (int i = 0; i < visible && top + i < nents; i++) {
         ent_t *x = &ents[top + i];
-        if (x->hub) snprintf(b, sizeof b, " [topics] %.200s", x->name);
-        else if (x->all) snprintf(b, sizeof b, " [search] %.200s", x->name);
-        else if (x->files) snprintf(b, sizeof b, " [files]  %.200s", x->name);
-        else if (x->cam) snprintf(b, sizeof b, " [camera] %.200s", x->name);
-        else if (x->term || x->loader) snprintf(b, sizeof b, " [exit]   %.200s", x->name);
-        else if (x->pack) snprintf(b, sizeof b, " [pack] %.200s", x->name);
-        else if (x->dir) snprintf(b, sizeof b, " [dir]  %.200s", x->name);
-        else snprintf(b, sizeof b, " %.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
-        int off = top + i == bsel ? marquee_off(list_gen * 4096 + bsel, (int)strlen(b), TC) : 0;
-        put(1 + i, 0, b + off, 0);
+        app_icon_t ic = x->hub ? IC_TOPICS : x->all ? IC_SEARCH : x->files ? IC_FILES : x->cam ? IC_CAMERA : x->term ? IC_GUY : x->loader ? IC_EXIT : x->pack ? IC_PACK : x->dir ? IC_FOLDER : IC_FILE;
+        if (x->hub || x->all || x->files || x->cam || x->term || x->loader || x->pack || x->dir) snprintf(b, sizeof b, "%.200s", x->name);
+        else snprintf(b, sizeof b, "%.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
+        int off = top + i == bsel ? marquee_off(list_gen * 4096 + bsel, (int)strlen(b), TC - ICON_COLS) : 0;
+        put(1 + i, ICON_COLS, b + off, 0);
+        app_icon_put(scr, cols, rows, 1 + i, 1, ic, 0);
         if (top + i == bsel) rowattr(1 + i, ATTR_REVERSE);
     }
     footer(hint);
@@ -1522,15 +1533,22 @@ static void menu_toggle(void) {
     state = ST_MENU;
 }
 static void key_menu(uint16_t code) {
-    if (code == HID_UP) menu_sel = menu_sel > 0 ? menu_sel - 1 : 5;       // wraps round
-    else if (code == HID_DOWN) menu_sel = menu_sel < 5 ? menu_sel + 1 : 0;
+    if (code == HID_UP) menu_sel = menu_sel > 0 ? menu_sel - 1 : MENU_N - 1;       // wraps round
+    else if (code == HID_DOWN) menu_sel = menu_sel < MENU_N - 1 ? menu_sel + 1 : 0;
     else if (code == HID_LEFT || code == HID_RIGHT) {
         int d = code == HID_RIGHT ? 1 : -1;
         if (menu_sel == 2) apply_theme(theme_idx + d);
         else if (menu_sel == 3) { apply_font(font_idx + d); if (dnrows || dn) doc_wrap(); }
         else if (menu_sel == 4) apply_brightness(bright_idx + d);
+        else if (menu_sel == 5) { int s = settings_get("libsleep", 0) + d; if (s >= 0 && s < APP_SLEEP_STEPS) settings_set("libsleep", s); }
+        else if (menu_sel == 6) settings_set("nosleepusb", !settings_get("nosleepusb", 1));
     }
-    else if (code == HID_ENTER) { if (menu_sel == 0) quit_app = APP_BACK; else if (menu_sel == 1) to_loader(); else if (menu_sel == 5) state = menu_back; }
+    else if (code == HID_ENTER) {
+        if (menu_sel == 0) quit_app = APP_BACK; else if (menu_sel == 1) to_loader();
+        else if (menu_sel == 5) { int s = (settings_get("libsleep", 0) + 1) % APP_SLEEP_STEPS; settings_set("libsleep", s); }
+        else if (menu_sel == 6) settings_set("nosleepusb", !settings_get("nosleepusb", 1));
+        else if (menu_sel == 7) state = menu_back;
+    }
     else if (code == HID_ESC) state = menu_back;
 }
 

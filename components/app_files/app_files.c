@@ -10,6 +10,8 @@
 #include "app_files.h"
 #include "app_imgview.h"
 #include "app_camera.h"
+#include "app_icons.h"
+#include "app_sleep.h"
 #include "app_switch.h"
 #include "board.h"
 #include "display.h"
@@ -185,9 +187,22 @@ static void apply_brightness(int idx) {
 }
 static state_t msg_back = ST_LIST;   // where any key goes from a message
 static void msg_show(const char *fmt, const char *a) { snprintf(msg_text, sizeof msg_text, fmt, a ? a : ""); state = ST_MSG; }
-static char start_dir[300];   // set by the program that wants the next run of the file manager to open here
+static char start_dir[300], start_pick[64];   // set by the program that wants the next run of the file manager to open here, on this picture
 static bool start_thumbs;
-void files_open_at(const char *dir, bool thumbs) { snprintf(start_dir, sizeof start_dir, "%s", dir); start_thumbs = thumbs; }
+void files_open_at(const char *dir, bool thumbs, const char *select) { snprintf(start_dir, sizeof start_dir, "%s", dir); start_thumbs = thumbs; snprintf(start_pick, sizeof start_pick, "%s", select ? select : ""); }
+// Remembers which picture is selected when the person is in the Camera Folder, and whether this is the moment of Off, so the next On comes back to it.
+static void camera_note_place(bool sleeping) {
+    char cam[120], full[300];
+    app_camera_folder(cam, sizeof cam);
+    snprintf(full, sizeof full, "%s%s", ROOT, strcmp(cam, "/") ? cam : "");
+    const char *name = NULL;
+    if (!strcmp(cwd, full) && nents > 0) {
+        if (state == ST_THUMBS && ntp > 0) name = ents[tpics[tsel]].name;
+        else if ((state == ST_PICTURE || state == ST_PDEL) && pic_idx >= 0 && pic_idx < nents) name = ents[pic_idx].name;
+        else if (bsel >= 0 && bsel < nents) name = ents[bsel].name;
+    }
+    app_camera_remember(name, cam, sdcard_serial(), sleeping);
+}
 static void camera_here(void) {   // the folder on screen becomes the Camera Folder
     const char *rel = cwd + strlen(ROOT);
     app_camera_set_folder(rel[0] ? rel : "/");
@@ -535,10 +550,12 @@ static void draw_screen(void) {
     else if (nents == 0) put_flow(2, 1, "Nothing here.", ATTR_BOLD);
     for (int i = 0; i < visible && btop + i < nents; i++) {
         ent_t *x = &ents[btop + i];
-        if (x->dir) snprintf(b, sizeof b, " [dir]  %.200s", x->name);
-        else if (x->size >= 1024 * 1024) snprintf(b, sizeof b, " %.200s  (%.1f MB)", x->name, x->size / 1048576.0);
-        else snprintf(b, sizeof b, " %.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
-        put(1 + i, 0, b, 0);
+        app_icon_t ic = x->dir ? IC_FOLDER : is_jpeg(x->name) ? IC_PICTURE : is_sound(x->name) ? IC_SOUND : IC_FILE;
+        if (x->dir) snprintf(b, sizeof b, "%.200s", x->name);
+        else if (x->size >= 1024 * 1024) snprintf(b, sizeof b, "%.200s  (%.1f MB)", x->name, x->size / 1048576.0);
+        else snprintf(b, sizeof b, "%.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
+        put(1 + i, ICON_COLS, b, 0);
+        app_icon_put(scr, cols, rows, 1 + i, 1, ic, 0);
         if (btop + i == bsel) rowattr(1 + i, ATTR_REVERSE);
     }
     footer(hint);
@@ -642,7 +659,7 @@ static void handle_key(a11_event_t ev) {
     }
     if (!ev.down) return;
     gui_tap = false;
-    if (code == A11_KEY_OFF) { quit_app = APP_SLEEP; return; }
+    if (code == A11_KEY_OFF) { camera_note_place(true); quit_app = APP_SLEEP; return; }
     if (code == A11_KEY_BACKLIGHT) { apply_brightness(bright_idx == 0 ? 5 : bright_idx - 1); return; }
     if (gui && code == HID_ESC) to_loader();
     if (ctrl && state != ST_PICTURE && (code == HID_MINUS || code == HID_EQUALS)) { apply_font(font_idx + (code == HID_EQUALS ? 1 : -1)); if (state == ST_LIST) browse(cwd); return; }
@@ -805,7 +822,14 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
         start_dir[0] = 0;
         struct stat st;
         if (!sdcard_ok()) { /* no card: the screen for that comes by itself */ }
-        else if (stat(d, &st) == 0 && S_ISDIR(st.st_mode)) { browse(d); if (start_thumbs) thumbs_enter(-1); }
+        else if (stat(d, &st) == 0 && S_ISDIR(st.st_mode)) {
+            browse(d);
+            if (start_thumbs) {
+                int si = -1;
+                if (start_pick[0]) for (int i = 0; i < nents; i++) if (!ents[i].dir && !strcmp(ents[i].name, start_pick)) si = i;
+                thumbs_enter(si);
+            }
+        }
         else { browse(ROOT); msg_back = ST_LIST; msg_show("The Camera Folder %s is not on this card. Open the folder you want and press c.", d + strlen(ROOT)); }
     }
     int64_t last_draw = 0;
@@ -824,6 +848,7 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
             else if (state == ST_NOCARD && !ejected_hold() && (sdcard_problem() != 2 || now - last_try > 8000000) && sdcard_async_state() == 0) { last_try = now; sdcard_mount_async(); }
             if (sdcard_async_state() >= 2) { bool found = sdcard_async_state() == 2; sdcard_async_ack(); if (found && state == ST_NOCARD) { snprintf(cwd, sizeof cwd, "%s", ROOT); browse(cwd); state = ST_LIST; ejected = false; changed = true; } else if (found) { /* mounted while the list was showing: nothing to do */ } changed = true; }
         }
+        if (slide_secs || imgview_animating()) app_activity();   // the screen is being watched, not idle
         if (state == ST_PICTURE) {
             if (imgview_tick()) last_draw = now;   // the next frame of an animation
             if (slide_secs && !slide_typing && esp_timer_get_time() >= slide_next_us) {   // the slide show goes on to the next picture and round to the first at the end
@@ -841,6 +866,7 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
     }
     if (state == ST_PICTURE) { from_thumbs = false; leave_picture(); }
     if (state == ST_THUMBS) thumbs_leave();
+    if (quit_app != APP_SLEEP) camera_note_place(false);   // where the person was, for the next Ctrl and On
     imgview_cache_free();
     free(scr); free(back_buf);
     scr = back_buf = NULL;

@@ -25,6 +25,7 @@
 #include "freertos/task.h"
 #include "i2c_bus.h"
 #include "app_imgview.h"
+#include "app_sleep.h"
 #include "app_status.h"
 #include "app_media.h"
 #include "freertos/queue.h"
@@ -748,6 +749,7 @@ app_exit_t media_app(QueueHandle_t q, QueueHandle_t tq) {
         bool changed = false;
         while (xQueueReceive(tq, &te, 0) == pdTRUE) { handle_touch(te); changed = true; }
         if (xQueueReceive(q, &ev, pdMS_TO_TICKS(40)) == pdTRUE) { handle_key(ev); changed = true; }
+        if (playing && !paused) app_activity();   // a sound playing is not idle
         if (quit_app) break;
         if (track_done && state == ST_PLAY) {   // next track of the folder, or stop at the end
             track_done = false;

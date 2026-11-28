@@ -20,6 +20,8 @@ static bool read_touch(int *n, int *rx, int *ry) {
     return true;
 }
 
+static volatile uint32_t ev_count;
+uint32_t touch_event_count(void) { return ev_count; }
 static void map(int rx, int ry, int16_t *x, int16_t *y) {
     int mx = BOARD_TOUCH_SWAP_XY ? ry : rx, my = BOARD_TOUCH_SWAP_XY ? rx : ry;
     int w = BOARD_LCD_WIDTH, h = BOARD_LCD_HEIGHT;
@@ -37,7 +39,7 @@ static void touch_task(void *arg) {
         int n, rx, ry;
         if (!read_touch(&n, &rx, &ry)) continue;
         if (n == 0 || n > 2) {
-            if (down) { touch_event_t e = {TOUCH_UP, lx, ly}; xQueueSend(q, &e, 0); down = false; }
+            if (down) { touch_event_t e = {TOUCH_UP, lx, ly}; xQueueSend(q, &e, 0); ev_count++; down = false; }
             continue;
         }
         int16_t x, y;
@@ -46,10 +48,12 @@ static void touch_task(void *arg) {
             ESP_LOGI(TAG, "touch raw %d,%d -> %d,%d", rx, ry, x, y);
             touch_event_t e = {TOUCH_DOWN, x, y};
             xQueueSend(q, &e, 0);
+            ev_count++;
             down = true;
         } else if (abs(x - lx) >= 2 || abs(y - ly) >= 2) {
             touch_event_t e = {TOUCH_MOVE, x, y};
             xQueueSend(q, &e, 0);
+            ev_count++;
         }
         lx = x; ly = y;
     }

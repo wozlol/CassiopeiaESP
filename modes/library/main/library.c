@@ -8,6 +8,7 @@
 #include "app_files.h"
 #include "app_media.h"
 #include "app_reader.h"
+#include "app_sleep.h"
 #include "app_switch.h"
 #include "board.h"
 #include "clipboard.h"
@@ -46,7 +47,13 @@ static const char *run_files(void) {
 
 // The Camera Folder row of the reader list, and the start of Ctrl and On.
 static void camera_text(char *out, size_t cap) { char d[120]; app_camera_folder(d, sizeof d); snprintf(out, cap, "Camera Folder  %s", d); }
-static void camera_open(void) { char d[120], p[200]; app_camera_folder(d, sizeof d); snprintf(p, sizeof p, "%s%s", SDCARD_MOUNT, d); files_open_at(p, true); }
+static void camera_open(void) {   // the folder as thumbnails, on the picture looked at last
+    char d[120], p[200], pick[64];
+    app_camera_folder(d, sizeof d);
+    snprintf(p, sizeof p, "%s%s", SDCARD_MOUNT, strcmp(d, "/") ? d : "");
+    if (!app_camera_last(pick, sizeof pick, d, sdcard_serial())) pick[0] = 0;
+    files_open_at(p, true, pick[0] ? pick : NULL);
+}
 
 // Off. The back light goes dark first, it keeps its last color through sleep otherwise. If deep sleep cannot be arranged, light sleep until On.
 static void sleep_now(void) {
@@ -83,7 +90,10 @@ void app_main(void) {
     files_set_sound_handler(play_sound);
     reader_set_files_handler(run_files);
     reader_set_camera_row(camera_text, camera_open);
-    if (app_camera_wake() || app_camera_take_request()) reader_start_camera();   // Ctrl held with On, here or from another program
+    bool camera = app_camera_wake() || app_camera_take_request();   // Ctrl held with On, here or from another program
+    if (app_camera_resume()) camera = true;                          // On after Off in the Camera Folder: back to the same picture
+    if (camera) reader_start_camera();
+    app_idle_start(q, "libsleep", 0);   // sleep after the idle time of the menu, never by default
     status_led_start();   // the same battery glow as the other programs, and it goes dark with Off
     status_led_set_brightness(BRIGHT[bright_idx]);
     ESP_LOGI(TAG, "library ready");

@@ -41,3 +41,4 @@ void imgview_stash(void);
 bool imgview_tick(void);
 void imgview_note(const char *text);   // a small note over the picture, digits and a few symbols only
 void imgview_redraw(void);   // draws the picture again, which also clears a note
+bool imgview_animating(void);   // an animated GIF is playing
