@@ -1,1 +1,1 @@
-idf_component_register(SRCS "app_switch.c" "app_camera.c" "app_icons.c" "app_sleep.c" INCLUDE_DIRS "include" REQUIRES display PRIV_REQUIRES app_update esp_partition esp_system status_led a11_keys prefs esp_hw_support touch esp_timer esp_driver_usb_serial_jtag freertos log)
+idf_component_register(SRCS "app_switch.c" "app_camera.c" "app_icons.c" "app_sleep.c" "app_popup.c" INCLUDE_DIRS "include" REQUIRES display PRIV_REQUIRES app_update esp_partition esp_system status_led a11_keys prefs esp_hw_support touch esp_timer esp_driver_usb_serial_jtag freertos log)

@@ -11,6 +11,7 @@
 #include "app_imgview.h"
 #include "app_camera.h"
 #include "app_icons.h"
+#include "app_popup.h"
 #include "app_sleep.h"
 #include "app_switch.h"
 #include "board.h"
@@ -43,7 +44,7 @@
 #define HID_UP 82
 static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
 
-typedef enum { ST_LIST, ST_CONFIRM, ST_NEWDIR, ST_MSG, ST_PICTURE, ST_NOCARD, ST_THUMBS, ST_PDEL } state_t;
+typedef enum { ST_LIST, ST_CONFIRM, ST_NEWDIR, ST_MSG, ST_PICTURE, ST_NOCARD, ST_THUMBS, ST_PDEL, ST_POPUP } state_t;
 static state_t state = ST_LIST;
 static char msg_text[200];
 static terminal_cell_t *scr, *back_buf;
@@ -184,6 +185,23 @@ static void apply_brightness(int idx) {
     display_set_backlight(BRIGHT[bright_idx]);
     status_led_set_brightness(BRIGHT[bright_idx]);   // the back light dims with the screen
     settings_set("bl", bright_idx);
+}
+static popup_t pop;   // the menu of the file list
+#define POP_BACK 1000
+static void popup_open_list(void) {   // every key of the list that the line at the bottom has no room for
+    memset(&pop, 0, sizeof pop);
+    pop.title = cut_path[0] ? "Menu, one is cut" : "Menu";
+    int n = 0;
+    pop.items[n++] = (popup_item_t){"v", "Thumbnails", 'v'};
+    if (nents) pop.items[n++] = (popup_item_t){"d", "Delete", 'd'};
+    if (nents) pop.items[n++] = (popup_item_t){"x", cut_path[0] ? "Cut again" : "Cut", 'x'};
+    if (cut_path[0]) pop.items[n++] = (popup_item_t){"p", "Paste here", 'p'};
+    pop.items[n++] = (popup_item_t){"n", "New folder", 'n'};
+    pop.items[n++] = (popup_item_t){"c", "Camera folder", 'c'};
+    pop.items[n++] = (popup_item_t){"e", "Eject card", 'e'};
+    pop.items[n++] = (popup_item_t){"GUI", "Back", POP_BACK};
+    pop.n = n;
+    state = ST_POPUP;
 }
 static state_t msg_back = ST_LIST;   // where any key goes from a message
 static void msg_show(const char *fmt, const char *a) { snprintf(msg_text, sizeof msg_text, fmt, a ? a : ""); state = ST_MSG; }
@@ -541,7 +559,7 @@ static void draw_screen(void) {
     }
     snprintf(b, sizeof b, "Files  %.200s", cwd + strlen(ROOT));
     header(b);
-    const char *hint = cut_path[0] ? "Enter open   d delete   p paste here   x cut again   n new folder   e eject   Esc up" : "Enter open   d delete   x cut   n new folder   v thumbnails   c camera folder   e eject card   Esc up   GUI back";
+    const char *hint = state == ST_POPUP ? "Enter picks  Esc closes" : "Enter open  Esc up  m menu";   // the rest of the keys are in the menu
     last_foot_n = foot_n_for(hint);
     int visible = rows - 1 - last_foot_n;
     fix_top(bsel, &btop, visible, nents);
@@ -556,8 +574,9 @@ static void draw_screen(void) {
         else snprintf(b, sizeof b, "%.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
         put(1 + i, ICON_COLS, b, 0);
         app_icon_put(scr, cols, rows, 1 + i, 1, ic, 0);
-        if (btop + i == bsel) rowattr(1 + i, ATTR_REVERSE);
+        if (btop + i == bsel && state != ST_POPUP) rowattr(1 + i, ATTR_REVERSE);
     }
+    if (state == ST_POPUP) popup_draw(scr, cols, rows, last_foot_n, &pop);
     footer(hint);
 }
 static void draw(void) {
@@ -587,6 +606,7 @@ static void key_list(uint16_t code) {
     else if (code == HID_PGDN) bsel = bsel + vis < nents ? bsel + vis : (nents ? nents - 1 : 0);
     else if (code == HID_ENTER && nents && ents[bsel].dir) { char p[400]; snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[bsel].name); browse(p); auto_thumbs(); }
     else if (c == 'v') thumbs_enter(nents ? bsel : -1);
+    else if (c == 'm') popup_open_list();
     else if (c == 'c') camera_here();
     else if (code == HID_ENTER && nents && is_jpeg(ents[bsel].name)) {
         pic_idx = bsel;
@@ -666,6 +686,15 @@ static void handle_key(a11_event_t ev) {
     switch (state) {
         case ST_LIST: key_list(code); break;
         case ST_NEWDIR: key_newdir(code); break;
+        case ST_POPUP: {
+            if (alt && code == HID_UP) code = HID_PGUP; else if (alt && code == HID_DOWN) code = HID_PGDN;
+            int r = popup_key(&pop, code, a11_hid_to_char(code, false, false));
+            if (r == POPUP_OPEN) break;
+            state = ST_LIST;
+            if (r == POP_BACK) quit_app = APP_BACK;
+            else if (r >= 'a' && r <= 'z') key_list((uint16_t)(4 + (r - 'a')));   // the same as pressing the key
+            break;
+        }
         case ST_MSG: state = msg_back; msg_back = ST_LIST; break;
         case ST_NOCARD: {
             int nopt = sound_handler ? 4 : 3;
@@ -790,7 +819,18 @@ static void handle_touch(touch_event_t te) {
         }
         return;
     }
+    if (state == ST_POPUP) {   // touching a choice picks it, touching outside the box closes it
+        if (te.type == TOUCH_UP) {
+            int r = popup_tap(&pop, te.x / cw, te.y / ch);
+            if (r == POPUP_OPEN) return;
+            state = ST_LIST;
+            if (r == POP_BACK) quit_app = APP_BACK;
+            else if (r >= 'a' && r <= 'z') key_list((uint16_t)(4 + (r - 'a')));
+        }
+        return;
+    }
     if (te.type == TOUCH_DOWN) { start_y = te.y; return; }
+    if (te.type == TOUCH_UP && abs(te.y - start_y) < 8 && state == ST_LIST && te.y / ch >= rows - last_foot_n) { popup_open_list(); return; }   // the line of keys at the bottom is a button for the menu
     if (te.type == TOUCH_UP && abs(te.y - start_y) < 8 && state == ST_LIST) {
         int r = te.y / ch - 1;
         if (r >= 0 && btop + r < nents) {
