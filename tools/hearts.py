@@ -1,15 +1,29 @@
 #!/usr/bin/env python3
 """Finds the pictures hearted on the handheld. Each folder with favorites has a hearts.txt that lists their names, one a line.
 Usage: hearts.py CARD_OR_FOLDER            lists the favorites
-       hearts.py CARD_OR_FOLDER --copy DEST  copies them into DEST, one folder of the card per sub folder"""
-import os, shutil, sys
+       hearts.py CARD_OR_FOLDER --copy DEST  copies them into DEST, one folder of the card per sub folder
+       hearts.py CARD_OR_FOLDER --icloud     copies them into the iCloud Drive folder Hearts, to share with a phone
+Add --size full, half or quarter. Full is the untouched original. Half and quarter make a smaller JPEG with the Mac tool sips, at high quality."""
+import os, shutil, subprocess, sys
+
+ICLOUD = os.path.expanduser('~/Library/Mobile Documents/com~apple~CloudDocs/Hearts')
+
+def put(src, out, size):
+    if size == 'full':
+        shutil.copy2(src, out); return
+    w = subprocess.run(['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', src], capture_output=True, text=True).stdout.split()
+    longest = max(int(w[w.index('pixelWidth:') + 1]), int(w[w.index('pixelHeight:') + 1]))
+    subprocess.run(['sips', '-Z', str(longest // (2 if size == 'half' else 4)), '-s', 'formatOptions', '92', src, '--out', out], capture_output=True, check=True)
 
 def main():
     args = sys.argv[1:]
     if not args:
         print(__doc__); return 1
     root = args[0]
-    dest = args[args.index('--copy') + 1] if '--copy' in args else None
+    dest = args[args.index('--copy') + 1] if '--copy' in args else ICLOUD if '--icloud' in args else None
+    size = args[args.index('--size') + 1] if '--size' in args else 'full'
+    if size not in ('full', 'half', 'quarter'):
+        print('size is full, half or quarter'); return 1
     total = 0
     for folder, _dirs, files in os.walk(root):
         if 'hearts.txt' not in files:
@@ -26,7 +40,7 @@ def main():
             if dest:
                 out = os.path.join(dest, rel if rel != '.' else '')
                 os.makedirs(out, exist_ok=True)
-                shutil.copy2(src, os.path.join(out, n))
+                put(src, os.path.join(out, n), size)
                 print(f'copied   {os.path.join(rel, n)}')
             else:
                 print(os.path.join(rel, n))
