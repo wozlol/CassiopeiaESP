@@ -95,7 +95,6 @@ static int share_screen(void) {
     int last = 0;
     bool started = false;
     for (;;) {
-        esp_task_wdt_reset();
         if (own && !started) {
             started = net_ap_start(BRAND_HOST, ssid, sizeof ssid, pass, sizeof pass);
             snprintf(url, sizeof url, "https://192.168.4.1/hearts");
