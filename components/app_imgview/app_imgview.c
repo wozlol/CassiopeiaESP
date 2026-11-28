@@ -1099,7 +1099,7 @@ static uint16_t *cover_crop(const raster_t *rr, int rw, int rh, int o, int tw, i
     return out;
 }
 
-uint16_t *imgview_thumb(const char *path, int tw, int th) {
+static uint16_t *thumb_make(const char *path, int tw, int th) {
     if (is_open) return NULL;
     free_all();
     struct stat st;
@@ -1515,4 +1515,41 @@ iv_action_t imgview_touch2(touch_event_t te, bool ctrl) {
     iv_action_t a = imgview_touch(te);
     tap_out = false;
     return a;
+}
+
+// The little thumbnails are kept on the card too, one small file each, so they are made once.
+static uint32_t file_key(const char *path) {
+    uint32_t k = 2166136261u;
+    for (const char *c = path; *c; c++) k = (k ^ (uint8_t)*c) * 16777619u;
+    struct stat st;
+    if (stat(path, &st) == 0) { k = (k ^ (uint32_t)st.st_size) * 16777619u; k = (k ^ (uint32_t)st.st_mtime) * 16777619u; }
+    return k;
+}
+uint16_t *imgview_thumb(const char *path, int tw, int th) {
+    char qp[64];
+    snprintf(qp, sizeof qp, QDIR "/%08lx.b", (unsigned long)file_key(path));
+    size_t n = (size_t)tw * th;
+    if (quick_on()) {
+        FILE *f = fopen(qp, "rb");
+        if (f) {
+            uint16_t hd[2];
+            uint16_t *px = heap_caps_malloc(n * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            bool ok = px && fread(hd, 2, 2, f) == 2 && hd[0] == tw && hd[1] == th && fread(px, 2, n, f) == n;
+            fclose(f);
+            if (ok) return px;
+            free(px);
+        }
+    }
+    uint16_t *px = thumb_make(path, tw, th);
+    if (px && quick_on()) {
+        mkdir(QDIR, 0777);
+        FILE *f = fopen(qp, "wb");
+        if (f) {
+            uint16_t hd[2] = {(uint16_t)tw, (uint16_t)th};
+            bool ok = fwrite(hd, 2, 2, f) == 2 && fwrite(px, 2, n, f) == n;
+            fclose(f);
+            if (!ok) remove(qp);
+        }
+    }
+    return px;
 }
