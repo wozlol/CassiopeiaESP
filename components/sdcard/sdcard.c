@@ -51,7 +51,7 @@ bool sdcard_mount(void) {
         if (entries == 0 || ours) for (int i = 0; i < 4; i++) { char p[40]; snprintf(p, sizeof p, "%s/%s", SDCARD_MOUNT, DIRS[i]); mkdir(p, 0777); }
     }
     if (ok) ESP_LOGI(TAG, "SD mounted at %d kHz, %llu MB", card->real_freq_khz, (unsigned long long)card->csd.capacity * card->csd.sector_size / (1024 * 1024));
-    else ESP_LOGW(TAG, "SD mount failed (%s), it needs a FAT32 card", esp_err_to_name(e));
+    else ESP_LOGW(TAG, "SD mount failed (%s)", esp_err_to_name(e));
     return ok;
 }
 

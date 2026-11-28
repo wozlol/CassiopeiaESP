@@ -200,17 +200,14 @@ static void draw_menu(void) {
     if (sm) snprintf(items[5], sizeof items[5], "Sleep after idle on battery   < %d min >", sm); else snprintf(items[5], sizeof items[5], "Sleep after idle on battery   < never >");
     snprintf(items[6], sizeof items[6], "[%c] Do not sleep on USB power", settings_get("nosleepusb", 1) ? 'x' : ' ');
     snprintf(items[7], sizeof items[7], "Close");
-    const char *hint = " Up Down move   Left Right change   Enter select   GUI closes";
-    last_foot_n = foot_n_for(hint);
     int first = rows >= 12 ? 2 : 1;   // a blank row under the title when there is room
-    int vis = rows - first - last_foot_n;
+    int vis = rows - first;
     if (vis < 1) vis = 1;
     static int mtop;
     fix_top(menu_sel, &mtop, vis, MENU_N);
     display_set_scrollbar(mtop, vis, MENU_N);
     for (int i = 0; i < vis && mtop + i < MENU_N; i++) put(first + i, 1, items[mtop + i], 0);
     rowattr(first + menu_sel - mtop, ATTR_REVERSE);
-    footer(hint);
 }
 static void draw(void);
 
@@ -1056,7 +1053,8 @@ static void draw_browse(void) {
     fix_top(bsel, &btop, visible, nents);
     int top = btop;
     display_set_scrollbar(top, visible, nents);
-    if (!sdcard_ok()) put_flow(2, 1, "No card, or it could not be read. FAT32 and exFAT cards work.", 0);
+    int below = 1 + (nents < visible ? nents : visible) + 1;   // the first row under the list, a message goes there so it never lands on a row
+    if (!sdcard_ok()) put_flow(below, 1, "No card, or it could not be read.", 0);
     else if (nents == 0) { int r = put_flow(2, 1, "No library on this card yet.", ATTR_BOLD); put_flow(r + 1, 1, "Copy the library folder onto the card from a computer, or send it over Wi-Fi from Mode 1. GUI opens the menu.", 0); }
     for (int i = 0; i < visible && top + i < nents; i++) {
         ent_t *x = &ents[top + i];

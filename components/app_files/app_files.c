@@ -539,7 +539,7 @@ static void draw_screen(void) {
     }
     if (state == ST_NOCARD) {
         header("Files");
-        put_flow(2, 1, ejected ? "The card is safe to take out. Put a card in and press Enter." : sdcard_problem() == 2 ? "This card could not be read. It works with FAT32 and exFAT cards, and this one may be another kind, or damaged. Put another card in, or go back." : "No card. Put a card in and it opens by itself.", ATTR_BOLD);
+        put_flow(2, 1, ejected ? "The card is safe to take out. Put a card in and press Enter." : sdcard_problem() == 2 ? "This card could not be read. Put another card in, or go back." : "No card. Put a card in and it opens by itself.", ATTR_BOLD);
         int r = 5;
         static const char *const OPT[] = {"Look for the card again", "Back", "Back to the terminal (restarts)", "Open the loader (restarts)"};
         int nopt = sound_handler ? 4 : 3;   // the terminal needs a restart only from the Library
@@ -564,7 +564,8 @@ static void draw_screen(void) {
     int visible = rows - 1 - last_foot_n;
     fix_top(bsel, &btop, visible, nents);
     display_set_scrollbar(btop, visible, nents);
-    if (!sdcard_ok()) put_flow(2, 1, "No card, or it could not be read. FAT32 and exFAT cards work.", 0);
+    int below = 1 + (nents < visible ? nents : visible) + 1;   // the first row under the list
+    if (!sdcard_ok()) put_flow(below, 1, "No card, or it could not be read.", 0);
     else if (nents == 0) put_flow(2, 1, "Nothing here.", ATTR_BOLD);
     for (int i = 0; i < visible && btop + i < nents; i++) {
         ent_t *x = &ents[btop + i];

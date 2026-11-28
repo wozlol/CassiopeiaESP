@@ -336,8 +336,7 @@ static void menu_item(int i, char *out, size_t cap) { snprintf(out, cap, " %s", 
 
 static void draw_menu(void) {
     ov_clear();
-    const char *hint = " Up Down move   Left Right change   Enter select   Esc close";
-    int r0 = header("Menu"), end = orows - foot_h(hint);
+    int r0 = header("Menu"), end = orows;
     int cw = A11_FONTS[font_idx * 2].w, ch = A11_FONTS[font_idx * 2].h;
     const char *items[M_COUNT];
     char b[M_COUNT][64];
@@ -368,7 +367,6 @@ static void draw_menu(void) {
     items[M_LOADER] = "Back to the loader";
     menu_items_now = items;
     draw_list(r0, end, M_COUNT, menu_sel, menu_item);
-    footer(hint);
 }
 
 static void clip_item(int i, char *out, size_t cap) { snprintf(out, cap, " %2d  %.90s", i + 1, clipboard_get(i)); }
@@ -992,7 +990,7 @@ static void drop_parse(void) {
 __attribute__((unused)) static void drop_enter(void) {
     if (net_state() != NET_CONNECTED) { msg_show(UI_MENU, "Wi-Fi is not connected. Open the GUI menu, Wi-Fi, and join a network"); return; }
     if (!pc.fp[0]) { msg_show(UI_MENU, "Not paired with a computer yet. Open the GUI menu, Computer, and press A to pair"); return; }
-    if (!sdcard_mount()) { msg_show(UI_MENU, "No SD card, or it is not FAT32. Put in a FAT32 card and try again"); return; }
+    if (!sdcard_mount()) { msg_show(UI_MENU, "No SD card, or it could not be read."); return; }
     sess_end();
     sess_set_target(pc.host, pc.port, pc.fp);
     sess_begin(SESS_DROPLIST, NULL);

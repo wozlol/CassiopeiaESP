@@ -543,7 +543,7 @@ static void draw_browse(void) {
     fix_top(bsel, &btop, visible, nents);
     int top = btop;
     display_set_scrollbar(top, visible, nents);
-    if (!sdcard_ok()) put_flow(2, 1, "No card, or it could not be read. FAT32 and exFAT cards work.", 0);
+    if (!sdcard_ok()) put_flow(2, 1, "No card, or it could not be read.", 0);
     else if (nents == 0) { int r = put_flow(2, 1, "Nothing here yet.", ATTR_BOLD); put_flow(r + 1, 1, "Put JPEG pictures, WAV and MP3 files in the media folder on the SD card. tools/a11convert.py makes them from other files. GUI opens the menu.", 0); }
     for (int i = 0; i < visible && top + i < nents; i++) {
         ent_t *x = &ents[top + i];
