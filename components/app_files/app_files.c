@@ -29,6 +29,7 @@
 #define HID_ENTER 40
 #define HID_ESC 41
 #define HID_BACKSPACE 42
+#define HID_SPACE 44
 #define HID_MINUS 45
 #define HID_EQUALS 46
 #define HID_PGUP 75
@@ -39,7 +40,7 @@
 #define HID_UP 82
 static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
 
-typedef enum { ST_LIST, ST_CONFIRM, ST_NEWDIR, ST_MSG, ST_PICTURE, ST_NOCARD, ST_THUMBS } state_t;
+typedef enum { ST_LIST, ST_CONFIRM, ST_NEWDIR, ST_MSG, ST_PICTURE, ST_NOCARD, ST_THUMBS, ST_PDEL } state_t;
 static state_t state = ST_LIST;
 static char msg_text[200];
 static terminal_cell_t *scr, *back_buf;
@@ -64,6 +65,8 @@ static int nc_sel;     // the choice on the no card screen
 static bool ejected;   // the card was let go on purpose, the screen says it can be taken out
 static void (*sound_handler)(const char *path);
 void files_set_sound_handler(void (*h)(const char *path)) { sound_handler = h; }
+static int slide_secs;            // 0: no slide show, else the seconds each picture stays
+static int64_t slide_next_us;
 static int pic_idx;
 // thumbnails: the pictures of the folder, 4 across, scrolled by dragging
 #define TCOLS 4
@@ -236,14 +239,28 @@ static bool is_doc(const char *n) {   // plain text and the markup the reader ca
     for (size_t i = 0; i < sizeof EXT / sizeof EXT[0]; i++) if (!strcasecmp(e, EXT[i])) return true;
     return false;
 }
-static bool show_picture(int idx) {
+static int next_picture(int from, int dir);
+// Gets the pictures next to this one ready in the background: two ahead in the direction of travel and one behind.
+static void preload_around(int idx, int dir) {
+    const char *paths[3]; static char buf[3][400];
+    int n = 0, i = idx;
+    for (int k = 0; k < 2; k++) { int nx = next_picture(i, dir); if (nx == i) break; i = nx; const char *e = strrchr(ents[i].name, '.'); if (!e || (strcasecmp(e, ".jpg") && strcasecmp(e, ".jpeg"))) continue; snprintf(buf[n], sizeof buf[n], "%.255s/%.100s", cwd, ents[i].name); paths[n] = buf[n]; n++; }
+    int pv = next_picture(idx, -dir);
+    const char *pe = pv != idx ? strrchr(ents[pv].name, '.') : NULL;
+    if (pv != idx && pe && (!strcasecmp(pe, ".jpg") || !strcasecmp(pe, ".jpeg"))) { snprintf(buf[n], sizeof buf[n], "%.255s/%.100s", cwd, ents[pv].name); paths[n] = buf[n]; n++; }
+    if (n) imgview_preload(paths, n);
+}
+// keep_view: carry the zoom and place over from the picture that was on screen. dir: which way the person is going.
+static bool show_picture_dir(int idx, bool keep_view, int dir) {
     free(tscreen); tscreen = NULL;   // the thumbnail frame is not needed while a picture is open
     char p[400];
     snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[idx].name);
-    bool ok = imgview_file(p);
+    bool ok = keep_view ? imgview_switch(p) : imgview_file(p);
     if (ok && ents[idx].heart) imgview_set_heart(true);
+    if (ok) preload_around(idx, dir);
     return ok;
 }
+static bool show_picture(int idx) { return show_picture_dir(idx, false, 1); }
 static int next_picture(int from, int dir) {
     for (int i = from + dir; i >= 0 && i < nents; i += dir) if (!ents[i].dir && is_jpeg(ents[i].name)) return i;
     return from;
@@ -262,6 +279,7 @@ static void thumbs_scroll_to_sel(void) {
     if (toff < 0) toff = 0;
 }
 static void leave_picture(void) {
+    slide_secs = 0;
     imgview_close();
     if (from_thumbs && ntp) {
         for (int k = 0; k < ntp; k++) if (tpics[k] == pic_idx) tsel = k;
@@ -351,6 +369,52 @@ static bool thumbs_step(void) {
     if (!tthumb[pick]) tfail[pick] = 1;
     return true;
 }
+// ---------- deleting a photo ----------
+static char noask[8][260]; static int nnoask;   // folders where the question is not asked again, until the Casio restarts
+static bool noask_here(void) { for (int i = 0; i < nnoask; i++) if (!strcmp(noask[i], cwd)) return true; return false; }
+static void noask_add(void) { if (!noask_here() && nnoask < 8) snprintf(noask[nnoask++], sizeof noask[0], "%s", cwd); }
+static int pdel_idx; static bool pdel_from_thumbs, pdel_was_thumbs;
+static bool is_picture_ent(int i) { return i >= 0 && i < nents && !ents[i].dir && is_jpeg(ents[i].name); }
+static void thumbs_remove(int ents_idx) {
+    int k = -1;
+    for (int i = 0; i < ntp; i++) if (tpics[i] == ents_idx) k = i;
+    if (k < 0) return;
+    free(tthumb[k]);
+    for (int i = k; i < ntp - 1; i++) { tpics[i] = tpics[i + 1]; tthumb[i] = tthumb[i + 1]; tfail[i] = tfail[i + 1]; }
+    ntp--;
+    for (int i = 0; i < ntp; i++) if (tpics[i] > ents_idx) tpics[i]--;
+    if (tsel >= ntp) tsel = ntp - 1;
+    if (tsel < 0) tsel = 0;
+}
+static void do_delete(int idx, bool from_thumbs_view) {
+    char p[400], name[64];
+    snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[idx].name);
+    snprintf(name, sizeof name, "%s", ents[idx].name);
+    if (ents[idx].heart) hearts_toggle(idx);   // out of hearts.txt first
+    imgview_forget(p);
+    if (remove(p) != 0) { state = ST_LIST; msg_show("%s could not be deleted.", name); return; }
+    for (int i = idx; i < nents - 1; i++) ents[i] = ents[i + 1];
+    nents--;
+    if (bsel >= nents) bsel = nents ? nents - 1 : 0;
+    thumbs_remove(idx);
+    if (from_thumbs_view) { if (ntp == 0) thumbs_leave(); else { state = ST_THUMBS; thumbs_scroll_to_sel(); } return; }
+    // from the viewer: on to the next photo, at the same zoom and place
+    int n = idx;
+    while (n < nents && !is_picture_ent(n)) n++;
+    if (n >= nents) { n = idx - 1; while (n >= 0 && !is_picture_ent(n)) n--; }
+    if (n < 0) { if (ntp) thumbs_leave(); state = ST_LIST; return; }
+    pic_idx = n; bsel = n; state = ST_PICTURE; from_thumbs = pdel_was_thumbs && ntp > 0;
+    if (!show_picture_dir(n, true, 1)) { leave_picture(); msg_show("%s", imgview_error()); }
+}
+static void request_delete(int idx, bool from_thumbs_view) {
+    slide_secs = 0;   // a slide show stops for the question
+    pdel_idx = idx; pdel_from_thumbs = from_thumbs_view; pdel_was_thumbs = from_thumbs;
+    if (!from_thumbs_view) { imgview_stash(); imgview_close(); }
+    else display_raw(false);
+    if (noask_here()) { do_delete(idx, from_thumbs_view); return; }
+    state = ST_PDEL;
+}
+
 static void go_up(void) {
     if (!strcmp(cwd, ROOT)) { quit_app = APP_BACK; return; }   // Esc at the top of the card leaves the file manager
     char *s = strrchr(cwd, '/');
@@ -384,6 +448,16 @@ static void draw_screen(void) {
         int r = put_flow(2, 1, b, ATTR_BOLD);
         put_flow(r + 1, 1, "This cannot be undone.", 0);
         footer("y deletes it   any other key cancels");
+        return;
+    }
+    if (state == ST_PDEL) {
+        header("Delete");
+        snprintf(b, sizeof b, "Delete %s?", ents[pdel_idx].name);
+        int r = put_flow(2, 1, b, ATTR_BOLD);
+        put_flow(r + 1, 3, "y   Yes", 0);
+        put_flow(r + 2, 3, "a   Yes, and stop asking in this folder", 0);
+        put_flow(r + 3, 3, "Esc   No", 0);
+        footer("It asks again after a restart");
         return;
     }
     if (state == ST_NEWDIR) {
@@ -449,6 +523,10 @@ static void to_loader(void) {
 }
 static void key_list(uint16_t code) {
     char c = a11_hid_to_char(code, shift, false);
+    if (alt && code == HID_UP) code = HID_PGUP;       // Alt with Up and Down is a page, with Left and Right the start and the end
+    else if (alt && code == HID_DOWN) code = HID_PGDN;
+    else if (alt && code == HID_LEFT) { bsel = 0; return; }
+    else if (alt && code == HID_RIGHT) { bsel = nents ? nents - 1 : 0; return; }
     int vis = rows - 1 - last_foot_n;
     if (code == HID_UP && bsel > 0) bsel--;
     else if (code == HID_DOWN && bsel + 1 < nents) bsel++;
@@ -551,6 +629,13 @@ static void handle_key(a11_event_t ev) {
         }
         case ST_THUMBS: {
             char tc = a11_hid_to_char(code, shift, false);
+            // Alt or Ctrl with Up and Down is a page, Alt with Left and Right is the start and the end, as everywhere else
+            if ((alt || ctrl) && code == HID_UP) code = HID_PGUP;
+            else if ((alt || ctrl) && code == HID_DOWN) code = HID_PGDN;
+            else if (alt && code == HID_LEFT) { tsel = 0; thumbs_scroll_to_sel(); break; }
+            else if (alt && code == HID_RIGHT) { tsel = ntp ? ntp - 1 : 0; thumbs_scroll_to_sel(); break; }
+            if (ctrl && code == HID_BACKSPACE) { if (ntp) request_delete(tpics[tsel], true); break; }
+            if (code == HID_SPACE) { if (ntp) hearts_toggle(tpics[tsel]); break; }   // hearts work here too
             if (code == HID_LEFT && tsel > 0) tsel--;
             else if (code == HID_RIGHT && tsel + 1 < ntp) tsel++;
             else if (code == HID_UP && tsel >= TCOLS) tsel -= TCOLS;
@@ -567,10 +652,30 @@ static void handle_key(a11_event_t ev) {
             break;
         }
         case ST_PICTURE: {
-            iv_action_t act = imgview_key(code);
-            if (act == IV_NEXT || act == IV_PREV) { int n = next_picture(pic_idx, act == IV_PREV ? -1 : 1); if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture(n)) { leave_picture(); msg_show("%s", imgview_error()); } } }
+            char dg = a11_hid_to_char(code, false, false);
+            if (dg >= '0' && dg <= '9') {   // 1 to 9 start a slide show with that many seconds between pictures, 0 stops it
+                if (dg == '0') { slide_secs = 0; imgview_note("||"); }
+                else { slide_secs = dg - '0'; slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000; char t[8]; snprintf(t, sizeof t, "> %d", slide_secs); imgview_note(t); }
+                break;
+            }
+            iv_action_t act = imgview_key2(code, ctrl, alt);
+            if (act == IV_NEXT || act == IV_PREV) {
+                int dir = act == IV_PREV ? -1 : 1;
+                int n = next_picture(pic_idx, dir);
+                if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, dir)) { leave_picture(); msg_show("%s", imgview_error()); } }
+            }
             else if (act == IV_HEART) { hearts_toggle(pic_idx); imgview_set_heart(ents[pic_idx].heart); }
+            else if (act == IV_DELETE) request_delete(pic_idx, false);
             else if (act == IV_CLOSE) { leave_picture(); from_thumbs = from_thumbs && state == ST_THUMBS; }
+            break;
+        }
+        case ST_PDEL: {
+            char dc = a11_hid_to_char(code, false, false);
+            if (dc == 'y' || dc == 'a') { if (dc == 'a') noask_add(); do_delete(pdel_idx, pdel_from_thumbs); }
+            else {   // anything else keeps the photo
+                if (pdel_from_thumbs) state = ST_THUMBS;
+                else { state = ST_PICTURE; from_thumbs = pdel_was_thumbs; if (!show_picture_dir(pdel_idx, true, 1)) { leave_picture(); msg_show("%s", imgview_error()); } }
+            }
             break;
         }
         case ST_CONFIRM:
@@ -587,7 +692,7 @@ static void handle_touch(touch_event_t te) {
     static int start_y;
     int cw, ch;
     display_cell_size(&cw, &ch);
-    if (state == ST_PICTURE) { if (imgview_touch(te) == IV_CLOSE) leave_picture(); return; }
+    if (state == ST_PICTURE) { if (imgview_touch2(te, ctrl) == IV_CLOSE) leave_picture(); return; }
     if (state == ST_THUMBS) {   // drag to scroll under the finger, tap to open
         static int x0, y0, off0; static bool moved;
         if (te.type == TOUCH_DOWN) { x0 = te.x; y0 = te.y; off0 = toff; moved = false; }
@@ -649,6 +754,15 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
             else if (state == ST_NOCARD && !ejected_hold() && (sdcard_problem() != 2 || now - last_try > 8000000) && sdcard_async_state() == 0) { last_try = now; sdcard_mount_async(); }
             if (sdcard_async_state() >= 2) { bool found = sdcard_async_state() == 2; sdcard_async_ack(); if (found && state == ST_NOCARD) { snprintf(cwd, sizeof cwd, "%s", ROOT); browse(cwd); state = ST_LIST; ejected = false; changed = true; } else if (found) { /* mounted while the list was showing: nothing to do */ } changed = true; }
         }
+        if (state == ST_PICTURE) {
+            if (imgview_tick()) last_draw = now;   // the next frame of an animation
+            if (slide_secs && esp_timer_get_time() >= slide_next_us) {   // the slide show goes on to the next picture and round to the first at the end
+                int n = next_picture(pic_idx, 1);
+                if (n == pic_idx) { for (int i = 0; i < nents; i++) if (is_picture_ent(i)) { n = i; break; } }
+                if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, 1)) { leave_picture(); msg_show("%s", imgview_error()); } }
+                slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;
+            }
+        }
         if (state == ST_THUMBS) {
             if (changed) thumbs_draw();
             else if (thumbs_step()) thumbs_draw();   // one more thumbnail is ready, the screen fills in as they come
@@ -657,6 +771,7 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
     }
     if (state == ST_PICTURE) { from_thumbs = false; leave_picture(); }
     if (state == ST_THUMBS) thumbs_leave();
+    imgview_cache_free();
     free(scr); free(back_buf);
     scr = back_buf = NULL;
     display_set_scrollbar(0, 0, 0);

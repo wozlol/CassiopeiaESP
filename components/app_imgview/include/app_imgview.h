@@ -5,7 +5,7 @@
 // The shared picture viewer, for the reader, the media viewer and the file manager.
 // It opens JPEG and PNG pictures. It starts showing the whole picture. Each Enter zooms in one step: first to fill the screen width or height,
 // then twice as much each time until one picture pixel is four screen pixels, and the next Enter starts over with the whole picture.
-typedef enum { IV_NONE = 0, IV_NEXT, IV_PREV, IV_CLOSE, IV_HEART } iv_action_t;   // IV_HEART: Space was pressed
+typedef enum { IV_NONE = 0, IV_NEXT, IV_PREV, IV_CLOSE, IV_HEART, IV_DELETE } iv_action_t;   // IV_HEART: Space was pressed. IV_DELETE: Ctrl and Backspace
 bool imgview_open(uint8_t *data, uint32_t len);   // takes the heap buffer, it is freed on close or when this fails
 bool imgview_file(const char *path);              // reads a picture file of up to 6 MB and opens it
 void imgview_close(void);                         // frees the picture and brings the text screen back
@@ -22,3 +22,21 @@ uint16_t *imgview_thumb(const char *path, int tw, int th);
 void imgview_set_heart(bool on);
 // Draws the same heart into a 16 bit buffer (panel ordered RGB565), x and y are its top left, scale 2 is small, 3 is the viewer size.
 void imgview_draw_heart(uint16_t *buf, int stride, int height, int x, int y, int scale);
+// Pictures kept ready. Call after showing one with the paths of the ones likely to come next, nearest first, and they are prepared in the
+// background so that flipping to them needs almost no waiting. imgview_cache_free() lets it all go, call it when leaving.
+void imgview_preload(const char *const *paths, int n);
+void imgview_cache_free(void);
+// Opens another picture and keeps the zoom and the place that were on screen, as near as the new one allows.
+bool imgview_switch(const char *path);
+// Keys for a picture viewer where the arrows flip through pictures: Ctrl with an arrow moves the view, Alt with Up or Down zooms, a plain arrow
+// returns IV_NEXT or IV_PREV even when zoomed in. imgview_touch2 with ctrl zooms out one step on a tap.
+iv_action_t imgview_key2(uint16_t code, bool ctrl, bool alt);
+iv_action_t imgview_touch2(touch_event_t te, bool ctrl);
+// Lets go of what is kept for one file, call it before deleting or changing the file.
+void imgview_forget(const char *path);
+// Puts the zoom and place aside before the picture is closed, so the next imgview_switch carries them over.
+void imgview_stash(void);
+// An animated GIF plays itself, call this often while the picture is open. It shows the next frame when it is time and returns true when the
+// screen changed. Space pauses, Ctrl with Up or Down changes the speed, Ctrl with Left or Right steps a frame, all through imgview_key2.
+bool imgview_tick(void);
+void imgview_note(const char *text);   // a small note over the picture, digits and a few symbols only

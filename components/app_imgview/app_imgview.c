@@ -15,6 +15,10 @@
 #include "jpeg_decoder.h"
 #include "miniz.h"
 #include "rom/tjpgd.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "gif.h"
 #include "jpeg_dc.h"
 #include "jpeg_fast.h"
 #include "stb_image.h"
@@ -124,6 +128,10 @@ static const uint8_t GLYPH[][7] = {   // 5 wide, 7 high, one bit per column, lef
     {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E},  // 8
     {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C},  // 9
     {0x18,0x19,0x02,0x04,0x08,0x13,0x03},  // %
+    {0x00,0x00,0x11,0x0A,0x04,0x0A,0x11},  // x
+    {0x04,0x04,0x04,0x04,0x04,0x04,0x04},  // |
+    {0x08,0x04,0x02,0x01,0x02,0x04,0x08},  // >
+    {0x01,0x01,0x02,0x04,0x08,0x10,0x10},  // /
 };
 static int glyph_of(char c) {
     static const char SET[] = "Loading.0123456789%";   // the order of GLYPH above, digits are 8 to 17
@@ -137,7 +145,12 @@ static int glyph_of(char c) {
     if (c == '.') return 7;
     if (c >= '0' && c <= '9') return 8 + (c - '0');
     (void)SET;
-    return c == '%' ? 18 : -1;
+    if (c == '%') return 18;
+    if (c == 'x') return 19;
+    if (c == '|') return 20;
+    if (c == '>') return 21;
+    if (c == '/') return 22;
+    return -1;
 }
 static int64_t label_t;
 static bool label_low;   // the label sits low on the screen over a picture, and in the middle for a first load
@@ -170,9 +183,16 @@ static void progress(int pct) {
 }
 
 // ---------- the picture and what is decoded from it ----------
-typedef enum { K_JPEG, K_PNG, K_RAW, K_JFAST } kind_t;   // K_RAW: already decoded in full by the general decoder. K_JFAST: a big baseline JPEG decoded by part from the card
-typedef struct { uint16_t *px; int w, h, den; int x0, y0; } raster_t;   // x0 and y0: where a decoded part starts in the stored picture, in stored pixels
+typedef enum { K_JPEG, K_PNG, K_RAW, K_JFAST, K_GIF } kind_t;   // K_GIF: an animation, one frame at a time on a canvas
+// the old line follows:   // K_RAW: already decoded in full by the general decoder. K_JFAST: a big baseline JPEG decoded by part from the card
+typedef struct { uint16_t *px; int w, h, den; int x0, y0; bool shared; } raster_t;   // x0 and y0: where a decoded part starts in the stored picture, in stored pixels
 static uint8_t *src; static uint32_t src_len; static kind_t kind;
+static gif_t *gifd;                                       // the animation being played
+static bool gif_playing = true, gif_animated;   // gif_animated: it has more than one frame
+static int gif_speed = 2;                                 // an index into GIF_SPEEDS
+static int gif_delay = 100;
+static int64_t gif_next_us;
+static const float GIF_SPEEDS[] = {0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
 static jf_t *jfast;   // the part by part decoder
 static FILE *jfile;   // a baseline JPEG that is read from the card as it is decoded, so a big camera file never has to be held whole
 static int fw, fh;                          // the whole picture
@@ -184,10 +204,154 @@ static void apply_orient(void) { rawW = fw; rawH = fh; if (orient >= 5) { fw = r
 static int raw_den = 1;                     // for a picture decoded in full by the general decoder this is 1, for the one eighth copy of a progressive JPEG it is 8
 static int den_min = 1, den_over = 1;       // the finest shrink that fits in memory, and the shrink of the small copy
 static bool is_open;
+static bool keep_view; static float keep_z, keep_cx, keep_cy; static int keep_zi;   // for imgview_switch: the zoom and place to carry over
 static int64_t render_end_us, render_ms;    // keys that piled up during a slow load are ignored for a moment after it
 
-static void free_rasters(void) { for (int i = 0; i < 2; i++) { free(R[i].px); R[i].px = NULL; R[i].w = R[i].h = R[i].den = 0; } }
-static void free_all(void) { free_rasters(); free(src); src = NULL; src_len = 0; if (jfast) { jf_close(jfast); jfast = NULL; } if (jfile) { fclose(jfile); jfile = NULL; } }
+typedef struct pc_s pc_t;
+static pc_t *cur;   // the cached picture on screen
+static void free_rasters(void) { for (int i = 0; i < 2; i++) { if (!R[i].shared) free(R[i].px); R[i].px = NULL; R[i].shared = false; R[i].w = R[i].h = R[i].den = 0; } }
+static void free_all(void) { free_rasters(); if (gifd) { gif_close(gifd); gifd = NULL; } free(src); src = NULL; src_len = 0; jfast = NULL; cur = NULL; if (jfile) { fclose(jfile); jfile = NULL; } }
+
+// ---------- the pictures kept ready ----------
+// For each big camera picture that was looked at or is about to be: the decoder with its index and the small copy of the whole picture. Coming
+// back to one, or flipping to the next, then needs no decoding. A task makes the ones next to the picture on screen while it is looked at.
+struct pc_s { char path[260]; jf_t *jf; int w, h, orient; uint16_t *ov; int ovw, ovh; int64_t used; volatile int state; };   // state: 0 free, 1 being made, 2 ready
+#define PC_N 6
+#define PC_MAX_OV (3 * 1024 * 1024)   // the small copies together
+static pc_t pcs[PC_N];
+static SemaphoreHandle_t pc_lock;
+static void pc_init(void) { if (!pc_lock) pc_lock = xSemaphoreCreateRecursiveMutex(); }
+static void pc_drop(pc_t *e) { if (e->jf) jf_close(e->jf); free(e->ov); memset(e, 0, sizeof *e); }
+static pc_t *pc_find(const char *path) { for (int i = 0; i < PC_N; i++) if (pcs[i].state && !strcmp(pcs[i].path, path)) return &pcs[i]; return NULL; }
+static size_t pc_bytes(void) { size_t n = 0; for (int i = 0; i < PC_N; i++) if (pcs[i].ov) n += (size_t)pcs[i].ovw * pcs[i].ovh * 2; return n; }
+static pc_t *pc_slot(void) {   // a free place, or the one used least recently that is not on screen and not being made
+    pc_t *best = NULL;
+    for (int i = 0; i < PC_N; i++) {
+        if (!pcs[i].state) return &pcs[i];
+        if (pcs[i].state == 2 && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
+    }
+    if (best) pc_drop(best);
+    return best;
+}
+static void pc_trim(void) {   // keep the small copies within their share of memory
+    while (pc_bytes() > PC_MAX_OV) {
+        pc_t *best = NULL;
+        for (int i = 0; i < PC_N; i++) if (pcs[i].state == 2 && pcs[i].ov && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
+        if (!best) break;
+        free(best->ov); best->ov = NULL;
+    }
+}
+static void exif_scan(const uint8_t *d, size_t n, int *orient, size_t *toff, size_t *tlen);
+// Opens the picture's headers into the entry. False when it is not a big baseline JPEG.
+static bool pc_open(pc_t *e, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t *head = heap_caps_malloc(131072, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t hn = head ? fread(head, 1, 131072, f) : 0;
+    fclose(f);
+    int o = 1;
+    if (hn > 8 && head[0] == 0xFF && head[1] == 0xD8) { size_t to, tl; exif_scan(head, hn, &o, &to, &tl); } else { free(head); return false; }
+    free(head);
+    int w = 0, h = 0;
+    jf_t *jf = jf_open_path(path, &w, &h);
+    if (!jf || (long)w * h <= 2000000L) { if (jf) jf_close(jf); return false; }
+    snprintf(e->path, sizeof e->path, "%s", path);
+    e->jf = jf; e->w = w; e->h = h; e->orient = o;
+    return true;
+}
+static bool pc_make_ov(pc_t *e) {   // the whole picture at one eighth. This pass also makes the index
+    int rw = (e->w / 8) * 8, rh = (e->h / 8) * 8;
+    uint16_t *px = heap_caps_malloc((size_t)(rw / 8) * (rh / 8) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!px) return false;
+    int64_t t0 = esp_timer_get_time();
+    if (!jf_region(e->jf, 8, 0, 0, rw, rh, px)) { free(px); return false; }
+    ESP_LOGI(TAG, "%s: whole picture at 1/8 and the index in %lld ms", e->path, (long long)((esp_timer_get_time() - t0) / 1000));
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    e->ov = px; e->ovw = rw / 8; e->ovh = rh / 8;
+    pc_trim();
+    xSemaphoreGiveRecursive(pc_lock);
+    return true;
+}
+// Finds or makes the entry for a path, and waits for it if another task is on it. NULL when it is not a big baseline JPEG.
+static pc_t *pc_get(const char *path) {
+    pc_init();
+    for (;;) {
+        xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+        pc_t *e = pc_find(path);
+        if (e && e->state == 2) { e->used = esp_timer_get_time(); xSemaphoreGiveRecursive(pc_lock); return e; }
+        if (!e) {
+            e = pc_slot();
+            if (!e) { xSemaphoreGiveRecursive(pc_lock); return NULL; }
+            e->state = 1; snprintf(e->path, sizeof e->path, "%s", path);
+            xSemaphoreGiveRecursive(pc_lock);
+            bool ok = pc_open(e, path);
+            xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+            if (!ok) { memset(e, 0, sizeof *e); xSemaphoreGiveRecursive(pc_lock); return NULL; }
+            e->state = 2; e->used = esp_timer_get_time();
+            xSemaphoreGiveRecursive(pc_lock);
+            return e;
+        }
+        xSemaphoreGiveRecursive(pc_lock);
+        vTaskDelay(pdMS_TO_TICKS(30));   // another task is making it
+    }
+}
+static char pre_paths[4][260];
+static int pre_n;
+static volatile int pre_gen;
+static TaskHandle_t pre_task;
+static void preload_task(void *arg) {
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        int gen;
+        do {
+            gen = pre_gen;
+            for (int i = 0; i < pre_n && gen == pre_gen; i++) {
+                char path[260];
+                xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+                snprintf(path, sizeof path, "%s", pre_paths[i]);
+                pc_t *e = pc_find(path);
+                bool mine = false;
+                if (!e) {
+                    e = pc_slot();
+                    if (e) { e->state = 1; snprintf(e->path, sizeof e->path, "%s", path); mine = true; }
+                } else if (e->state != 2 || e->ov) e = NULL;   // there already, or another task is on it
+                xSemaphoreGiveRecursive(pc_lock);
+                if (!e) continue;
+                if (mine && !pc_open(e, path)) { xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY); memset(e, 0, sizeof *e); xSemaphoreGiveRecursive(pc_lock); continue; }
+                if (gen != pre_gen) { if (mine) { xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY); e->state = 2; xSemaphoreGiveRecursive(pc_lock); } continue; }
+                pc_make_ov(e);
+                xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+                e->state = 2; e->used = esp_timer_get_time() - 1000000;   // made ahead, so it is the first to go if room is needed
+                xSemaphoreGiveRecursive(pc_lock);
+            }
+        } while (gen != pre_gen);
+    }
+}
+void imgview_preload(const char *const *paths, int n) {
+    pc_init();
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    pre_n = n > 4 ? 4 : n;
+    for (int i = 0; i < pre_n; i++) snprintf(pre_paths[i], sizeof pre_paths[i], "%s", paths[i]);
+    pre_gen++;
+    if (!pre_task) xTaskCreatePinnedToCore(preload_task, "imgpre", 6144, NULL, 1, &pre_task, 1);
+    xSemaphoreGiveRecursive(pc_lock);
+    if (pre_task) xTaskNotifyGive(pre_task);
+}
+void imgview_cache_free(void) {
+    pc_init();
+    pre_n = 0; pre_gen++;
+    for (int i = 0; i < 100; i++) {   // let a picture that is being made finish
+        bool busy = false;
+        xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+        for (int k = 0; k < PC_N; k++) if (pcs[k].state == 1) busy = true;
+        xSemaphoreGiveRecursive(pc_lock);
+        if (!busy) break;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    for (int k = 0; k < PC_N; k++) if (pcs[k].state == 2 && &pcs[k] != cur) pc_drop(&pcs[k]);
+    xSemaphoreGiveRecursive(pc_lock);
+}
 
 // ---------- PNG ----------
 static void progress(int pct);
@@ -450,13 +614,14 @@ static bool open_dc(void) {
 
 // ---------- zoom steps ----------
 static int den_ideal(float z) {   // the biggest shrink that still has a decoded pixel for each screen pixel
+    float limit = kind == K_JFAST ? 2.0f : 1.0f;   // a big camera picture may be stretched up to twice from the small copy, which makes the first zoom steps instant
     int d = 1;
-    for (int i = 0; i < 6; i++) if (z * DENS[i] <= 1.0f) d = DENS[i];
+    for (int i = 0; i < 6; i++) if (z * DENS[i] <= limit) d = DENS[i];
     return d;
 }
 static void build_steps(size_t budget) {
     den_min = 32;   // the smallest shrink whose decoded copy fits in memory
-    if (kind == K_RAW) { den_min = raw_den; }
+    if (kind == K_RAW || kind == K_GIF) { den_min = raw_den; }
     else if (kind == K_JFAST) { den_min = 1; }   // a part is decoded at full size when it is needed
     else for (int i = 0; i < 6; i++) {
         size_t bytes = (size_t)((fw + DENS[i] - 1) / DENS[i]) * (size_t)((fh + DENS[i] - 1) / DENS[i]) * 2;
@@ -482,20 +647,17 @@ static void build_steps(size_t budget) {
 
 // The decoded copy to draw the zoom z from, decoded now if it is not there yet.
 static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
-    if (kind == K_RAW) return &R[1];
+    if (kind == K_RAW || kind == K_GIF) return &R[1];
     if (kind == K_JFAST) {   // vx, vy, vw, vh: the part of the picture on screen, as it is seen
         int dt = den_ideal(z);
-        if (dt >= 8) {   // the small copy of the whole picture, decoded from block averages alone
+        if (dt >= 8) {   // the small copy of the whole picture, decoded from block averages alone, it lives in the cache
             raster_t *r = &R[0];
             if (!r->px) {
-                label_low = is_open; label("Loading...");
-                int rw = (rawW / 8) * 8, rh = (rawH / 8) * 8;
-                r->px = heap_caps_malloc((size_t)(rw / 8) * (rh / 8) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                int64_t td = esp_timer_get_time();
-                bool okd = r->px && jf_region(jfast, 8, 0, 0, rw, rh, r->px);
-                ESP_LOGI(TAG, "whole picture at 1/8 decoded in %lld ms", (long long)((esp_timer_get_time() - td) / 1000));
-                if (!okd) { free(r->px); r->px = NULL; fail("That JPEG could not be decoded."); return NULL; }
-                r->w = rw / 8; r->h = rh / 8; r->den = 8; r->x0 = r->y0 = 0;
+                if (!cur->ov) {
+                    label_low = is_open; label("Loading...");
+                    if (!pc_make_ov(cur)) { fail("That JPEG could not be decoded."); return NULL; }
+                }
+                r->px = cur->ov; r->w = cur->ovw; r->h = cur->ovh; r->den = 8; r->x0 = r->y0 = 0; r->shared = true;
             }
             return r;
         }
@@ -529,8 +691,16 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
         free(r->px); r->px = NULL;
         label_low = is_open; label("Loading...");
         r->px = heap_caps_malloc((size_t)(ww / dt) * (hh / dt) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!r->px) {   // memory is short: what was made ahead for other pictures goes, then it is tried once more
+            pre_n = 0; pre_gen++;
+            xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+            for (int k = 0; k < PC_N; k++) if (pcs[k].state == 2 && &pcs[k] != cur) pc_drop(&pcs[k]);
+            xSemaphoreGiveRecursive(pc_lock);
+            r->px = heap_caps_malloc((size_t)(ww / dt) * (hh / dt) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
         int64_t td = esp_timer_get_time();
         bool okd = r->px && jf_region(jfast, dt, x0, y0, ww, hh, r->px);
+        if (okd && !jf_indexed(jfast)) ESP_LOGI(TAG, "no index yet, that part was found by reading from the start");
         ESP_LOGI(TAG, "part %dx%d at 1/%d decoded in %lld ms", ww, hh, dt, (long long)((esp_timer_get_time() - td) / 1000));
         if (!okd) { free(r->px); r->px = NULL; fail("Not enough memory for that part of the picture."); return NULL; }
         r->w = ww / dt; r->h = hh / dt; r->den = dt; r->x0 = x0; r->y0 = y0;
@@ -552,9 +722,9 @@ static bool render(void) {
     raster_t *r = NULL;
     {   // a label first when the decode has to happen
         int dt = den_ideal(z); if (dt < den_min) dt = den_min;
-        bool over = kind != K_RAW && den_over != den_min && dt >= den_over;
+        bool over = kind != K_RAW && kind != K_GIF && den_over != den_min && dt >= den_over;
         raster_t *want = over ? &R[0] : &R[1];
-        if (kind != K_RAW && kind != K_JFAST && !want->px) { label_low = is_open; label(kind == K_PNG ? "Loading 0%" : "Loading..."); }
+        if (kind != K_RAW && kind != K_GIF && kind != K_JFAST && !want->px) { label_low = is_open; label(kind == K_PNG ? "Loading 0%" : "Loading..."); }
     }
     float viewW = SW / z, viewH = SH / z;   // how much of the picture the screen shows, in picture pixels
     float cxF = cx * fw, cyF = cy * fh;
@@ -644,7 +814,7 @@ static void pan(int dxs, int dys) {   // in screen pixels
     render();
 }
 // Presses and taps that piled up while a slow load was going are not meant as new ones.
-static bool piled_up(void) { return render_ms > 150 && esp_timer_get_time() - render_end_us < 400000; }
+static bool piled_up(void) { return kind != K_GIF && render_ms > 150 && esp_timer_get_time() - render_end_us < 400000; }
 
 // ---------- thumbnails ----------
 // Cuts the middle of a decoded picture, turned the way the camera was held, to fill tw by th. rw and rh are the stored size of the whole picture,
@@ -738,7 +908,7 @@ uint16_t *imgview_thumb(const char *path, int tw, int th) {
         uint16_t *px = NULL;
         int ow = 0, oh = 0;
         int jw = 0, jh = 0;
-        jf_t *jt = jf_open(f, &jw, &jh);   // the part by part decoder: a thumbnail needs only block averages, it is several times quicker than the plain one
+        jf_t *jt = jf_open_path(path, &jw, &jh);   // the part by part decoder: a thumbnail needs only block averages, it is several times quicker than the plain one
         if (jt && jw == hw && jh == hh) {
             int dn = 8;
             while (dn > 1 && cover * dn > 1.0f) dn /= 2;
@@ -823,9 +993,13 @@ static bool finish_open(size_t budget) {
     apply_orient();
     build_steps(budget);
     cx = cy = 0.5f;
+    if (keep_view) {   // flipped from another picture: the same zoom and place
+        if (keep_zi > 0) { int best = 0; for (int i = 1; i < nz; i++) if (fabsf(logf(zs[i] / keep_z)) < fabsf(logf(zs[best] / keep_z))) best = i; zi = best; }
+        cx = keep_cx; cy = keep_cy;
+    }
     if (!render()) {
         if (kind == K_JFAST) {   // the part by part decoder could not do this one: the plain one is tried
-            jf_close(jfast); jfast = NULL; free_rasters();
+            { pc_t *dead = cur; free_rasters(); jfast = NULL; cur = NULL; if (dead) { xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY); pc_drop(dead); xSemaphoreGiveRecursive(pc_lock); } }
             kind = K_JPEG; fw = rawW; fh = rawH;
             apply_orient(); build_steps(budget); cx = cy = 0.5f;
             if (render()) { is_open = true; return true; }
@@ -863,7 +1037,17 @@ bool imgview_open(uint8_t *data, uint32_t len) {
     if (budget > 6 * 1024 * 1024) budget = 6 * 1024 * 1024;
     label_low = false;
     label("Loading...");
-    if (len > 8 && ((data[0] == 'B' && data[1] == 'M') || !memcmp(data, "GIF8", 4))) {   // BMP and GIF
+    if (len > 8 && !memcmp(data, "GIF8", 4)) {   // a GIF is played frame by frame
+        int gw = 0, gh = 0, dl = 100;
+        gifd = gif_open(data, len, &gw, &gh);
+        if (!gifd || !gif_next(gifd, &dl)) { free_all(); display_raw(false); fail("That GIF could not be read."); return false; }
+        kind = K_GIF; fw = gw; fh = gh; raw_den = 1;
+        free_rasters();
+        R[1].px = gif_canvas(gifd); R[1].w = gw; R[1].h = gh; R[1].den = 1; R[1].x0 = R[1].y0 = 0; R[1].shared = true;
+        gif_delay = dl;
+        gif_animated = gif_playing = gif_more(gifd);   // a still GIF is not played
+        gif_next_us = esp_timer_get_time() + (int64_t)(dl * 1000 / GIF_SPEEDS[gif_speed]);
+    } else if (len > 8 && data[0] == 'B' && data[1] == 'M') {   // BMP
         if (!open_general(budget, false)) { free_all(); display_raw(false); return false; }
     } else if (len > 8 && data[0] == 0xFF && data[1] == 0xD8) {
         kind = K_JPEG;
@@ -927,10 +1111,8 @@ bool imgview_file(const char *path) {
             setvbuf(f, NULL, _IOFBF, 16384);
             jfile = f; kind = K_JPEG; fw = w; fh = h;
             if ((long)w * h > 2000000L) {   // a big picture is decoded by part, only what is on screen is turned into pixels
-                int jw = 0, jh = 0;
-                jfast = jf_open(f, &jw, &jh);
-                if (jfast && jw == w && jh == h) kind = K_JFAST;
-                else { if (jfast) { jf_close(jfast); jfast = NULL; } rewind(f); }
+                pc_t *e = pc_get(path);
+                if (e && e->w == w && e->h == h) { cur = e; jfast = e->jf; kind = K_JFAST; orient = e->orient; }
             }
             size_t freeb = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
             size_t budget = freeb > 1500000 ? freeb - 1500000 : 0;
@@ -969,6 +1151,7 @@ iv_action_t imgview_key(uint16_t code) {
     return IV_NONE;
 }
 
+static bool tap_out;   // set by imgview_touch2 when Ctrl is down: a tap zooms out
 iv_action_t imgview_touch(touch_event_t te) {
     static int ix, iy;
     static float cx0, cy0;          // where the view was when the finger came down
@@ -989,11 +1172,100 @@ iv_action_t imgview_touch(touch_event_t te) {
         if (tn - it0 > 700000) return IV_CLOSE;   // holding a finger down closes the picture
         if (piled_up()) return IV_NONE;
         label_low = true;
-        if (zi + 1 < nz) {   // a tap zooms in one step on the spot touched
+        if (tap_out) zoom_to(zi > 0 ? zi - 1 : 0, -1, -1);   // Ctrl and a tap: one step out
+        else if (zi + 1 < nz) {   // a tap zooms in one step on the spot touched
             float z = zs[zi];
             float px = cx * fw + (ix - SW / 2) / z, py = cy * fh + (iy - SH / 2) / z;
             zoom_to(zi + 1, px / fw, py / fh);
         } else zoom_to(0, 0.5f, 0.5f);   // after the last step it starts over with the whole picture
     }
     return IV_NONE;
+}
+
+static bool stashed;   // a view put aside by imgview_stash, to be used by the next imgview_switch
+void imgview_stash(void) { if (is_open) { keep_z = zs[zi]; keep_cx = cx; keep_cy = cy; keep_zi = zi; stashed = true; } }
+bool imgview_switch(const char *path) {
+    if (is_open) imgview_stash();
+    keep_view = stashed;
+    stashed = false;
+    bool ok = imgview_file(path);
+    keep_view = false;
+    return ok;
+}
+
+void imgview_forget(const char *path) {
+    pc_init();
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    pc_t *e = pc_find(path);
+    if (e && e->state == 2 && e != cur) pc_drop(e);
+    xSemaphoreGiveRecursive(pc_lock);
+}
+
+void imgview_note(const char *t) { label_low = true; label(t); }
+// Called often while a picture is open. Shows the next frame of an animation when it is time. True when the screen changed.
+bool imgview_tick(void) {
+    if (!is_open || kind != K_GIF || !gif_playing) return false;
+    int64_t now = esp_timer_get_time();
+    if (now < gif_next_us) return false;
+    int dl = gif_delay;
+    if (!gif_next(gifd, &dl)) return false;
+    gif_delay = dl;
+    render();
+    int64_t step = (int64_t)(dl * 1000 / GIF_SPEEDS[gif_speed]);
+    gif_next_us += step;
+    if (gif_next_us < esp_timer_get_time() - 1000000) gif_next_us = esp_timer_get_time() + step;   // far behind: do not rush to catch up
+    return true;
+}
+static void gif_show(int idx) {   // a frame by number, the animation stops there
+    int dl = 100;
+    if (idx < 0) { int t = gif_total(gifd); idx = t > 0 ? t - 1 : 0; }
+    if (!gif_seek(gifd, idx, &dl)) return;
+    gif_playing = false;
+    render();
+    char b[24];
+    snprintf(b, sizeof b, "%d", gif_frame_no(gifd));
+    imgview_note(b);
+}
+
+// Keys where the arrows flip through pictures. Ctrl and an arrow moves the view, Alt and Up or Down zooms, Ctrl and Backspace asks to delete.
+iv_action_t imgview_key2(uint16_t code, bool ctrl, bool alt) {
+    bool arrow = code == HID_RIGHT || code == HID_LEFT || code == HID_UP || code == HID_DOWN;
+    if (kind == K_GIF) {   // for an animation: Space plays and pauses, Ctrl and Up or Down change the speed, Ctrl and Left or Right go a frame
+        if (code == HID_SPACE) {
+            if (gif_animated) { gif_playing = !gif_playing; if (gif_playing) gif_next_us = esp_timer_get_time(); imgview_note(gif_playing ? ">" : "||"); }
+            return IV_NONE;
+        }
+        if (ctrl && (code == HID_UP || code == HID_DOWN)) {
+            if (code == HID_UP && gif_speed < 4) gif_speed++;
+            if (code == HID_DOWN && gif_speed > 0) gif_speed--;
+            char b[16];
+            snprintf(b, sizeof b, GIF_SPEEDS[gif_speed] < 1.0f ? "x%.2f" : "x%.0f", GIF_SPEEDS[gif_speed]);
+            imgview_note(b);
+            return IV_NONE;
+        }
+        if (ctrl && (code == HID_LEFT || code == HID_RIGHT)) {
+            int cur = gif_frame_no(gifd) - 1;
+            gif_show(code == HID_RIGHT ? cur + 1 : cur - 1);
+            return IV_NONE;
+        }
+    }
+    if (code == HID_SPACE) return IV_HEART;
+    if (ctrl && code == 42) return IV_DELETE;   // Ctrl and Backspace
+    if (code == 42) return IV_CLOSE;
+    if (alt && (code == HID_UP || code == HID_DOWN)) { if (piled_up()) return IV_NONE; label_low = true; zoom_to(zi + (code == HID_UP ? 1 : -1), -1, -1); return IV_NONE; }
+    if (ctrl && arrow) {
+        if (zi > 0 && !piled_up()) { label_low = true; pan(code == HID_RIGHT ? SW / 2 : code == HID_LEFT ? -SW / 2 : 0, code == HID_DOWN ? SH / 2 : code == HID_UP ? -SH / 2 : 0); }
+        return IV_NONE;
+    }
+    if (arrow) return (code == HID_RIGHT || code == HID_DOWN) ? IV_NEXT : IV_PREV;
+    return imgview_key(code);
+}
+
+iv_action_t imgview_touch2(touch_event_t te, bool ctrl) {
+    static bool was_ctrl;
+    if (te.type == TOUCH_DOWN) was_ctrl = ctrl;
+    tap_out = was_ctrl;
+    iv_action_t a = imgview_touch(te);
+    tap_out = false;
+    return a;
 }
