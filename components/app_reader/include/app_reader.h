@@ -10,3 +10,4 @@ void reader_set_files_handler(const char *(*handler)(void));   // returns the pa
 // A row under Files for the Camera Folder. text() writes what the row says, open() makes the file manager start in that folder.
 void reader_set_camera_row(void (*text)(char *out, size_t cap), void (*open)(void));
 void reader_start_camera(void);   // the next run of the reader begins in the Camera Folder
+void reader_set_vault_handler(void (*handler)(void));

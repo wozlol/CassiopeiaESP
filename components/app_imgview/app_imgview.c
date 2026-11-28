@@ -315,6 +315,7 @@ static bool pc_open(pc_t *e, const char *path) {
 typedef struct { uint32_t magic, key, ckn; uint16_t w, h, ovw, ovh, cks; } qhdr_t;
 static int quick_mode(void) { int m = settings_get("quickcopy", 1); return m < 0 ? 0 : m > 2 ? 2 : m; }   // 0 none, 1 an eighth, 2 an eighth and a quarter
 static bool quick_on(void) { return quick_mode() != 0; }
+static bool vault_path(const char *p) { return !strncmp(p, "/sdcard/.vault", 14); }   // nothing made from a vault picture is ever written to the card
 // The usual guard against filling a card: the free space is looked at once in a while, not at every write, the amount written since is counted off,
 // and the copies stop when less than ten megabytes are left. A write that fails stops them for a minute.
 static int64_t room_checked_us, room_blocked_until;
@@ -340,6 +341,7 @@ typedef struct { uint32_t magic, key; uint16_t w, h, rw, rh; } rhdr_t;
 static void r_path(const pc_t *e, char *out, size_t cap, bool tmp) { snprintf(out, cap, QDIR "/%08lx.%c", (unsigned long)e->key, tmp ? 'u' : 'r'); }
 static bool r_exists(const pc_t *e) { char p[64]; struct stat st; r_path(e, p, sizeof p, false); return stat(p, &st) == 0; }
 static bool r_load(pc_t *e) {   // into the entry's saved part, as a whole picture at one quarter
+    if (vault_path(e->path)) return false;
     char p[64];
     r_path(e, p, sizeof p, false);
     FILE *f = fopen(p, "rb");
@@ -356,7 +358,7 @@ static bool r_load(pc_t *e) {   // into the entry's saved part, as a whole pictu
     return true;
 }
 static void r_make(pc_t *e) {   // decodes the whole picture at a quarter and keeps it on the card
-    if (quick_mode() < 2 || r_exists(e) || !cache_room((size_t)(e->w / 4) * (e->h / 4) * 2 + 64)) return;
+    if (vault_path(e->path) || quick_mode() < 2 || r_exists(e) || !cache_room((size_t)(e->w / 4) * (e->h / 4) * 2 + 64)) return;
     int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
     uint16_t *px = heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!px) return;
@@ -378,6 +380,7 @@ static void r_make(pc_t *e) {   // decodes the whole picture at a quarter and ke
 static void q_path(const pc_t *e, char *out, size_t cap, bool tmp) { snprintf(out, cap, QDIR "/%08lx.%c", (unsigned long)e->key, tmp ? 't' : 'q'); }
 static bool q_exists(const pc_t *e) { char p[64]; struct stat st; q_path(e, p, sizeof p, false); return stat(p, &st) == 0; }
 static bool q_load(pc_t *e, uint16_t **px_out) {
+    if (vault_path(e->path)) return false;
     char p[64];
     q_path(e, p, sizeof p, false);
     FILE *f = fopen(p, "rb");
@@ -402,6 +405,7 @@ static bool q_load(pc_t *e, uint16_t **px_out) {
     return true;
 }
 static void q_save(pc_t *e) {
+    if (vault_path(e->path)) return;
     if (!quick_on() || !e->ov || !jf_indexed(e->jf)) return;
     if (!cache_room((size_t)e->ovw * e->ovh * 2 + 200000)) return;
     mkdir(QDIR, 0777);
@@ -533,7 +537,9 @@ static void scan_folder(int gen) {
     free(names);
 }
 static void preload_task(void *arg);
-void imgview_scan_start(const char *dir, const char *current) {   // starts making quick copies for the folder now, nearest the current picture first
+void imgview_scan_start(const char *dir, const char *current) {
+    if (vault_path(dir)) return;
+    // starts making quick copies for the folder now, nearest the current picture first
     pc_init();
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
     snprintf(scan_dir, sizeof scan_dir, "%s", dir);
@@ -545,6 +551,7 @@ void imgview_scan_start(const char *dir, const char *current) {   // starts maki
     if (pre_task) xTaskNotifyGive(pre_task);
 }
 void imgview_scan_dir(const char *dir, const char *current) {
+    if (vault_path(dir)) { scan_dir[0] = 0; return; }
     snprintf(scan_dir, sizeof scan_dir, "%s", dir);
     snprintf(scan_cur, sizeof scan_cur, "%s", current);
 }
@@ -1552,7 +1559,8 @@ uint16_t *imgview_thumb(const char *path, int tw, int th) {
     char qp[64];
     snprintf(qp, sizeof qp, QDIR "/%08lx.b", (unsigned long)file_key(path));
     size_t n = (size_t)tw * th;
-    if (quick_on()) {
+    bool keep = quick_on() && !vault_path(path);
+    if (keep) {
         FILE *f = fopen(qp, "rb");
         if (f) {
             uint16_t hd[2];
@@ -1564,7 +1572,7 @@ uint16_t *imgview_thumb(const char *path, int tw, int th) {
         }
     }
     uint16_t *px = thumb_make(path, tw, th);
-    if (px && quick_on() && cache_room(n * 2 + 8)) {
+    if (px && keep && cache_room(n * 2 + 8)) {
         mkdir(QDIR, 0777);
         FILE *f = fopen(qp, "wb");
         if (f) {

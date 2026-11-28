@@ -90,6 +90,7 @@ void app_main(void) {
     files_set_sound_handler(play_sound);
     reader_set_files_handler(run_files);
     reader_set_camera_row(camera_text, camera_open);
+    reader_set_vault_handler(files_open_vault);
     bool camera = app_camera_wake() || app_camera_take_request();   // Ctrl held with On, here or from another program
     if (app_camera_resume()) camera = true;                          // On after Off in the Camera Folder: back to the same picture
     if (camera) reader_start_camera();

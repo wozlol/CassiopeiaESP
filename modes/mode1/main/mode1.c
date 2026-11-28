@@ -18,10 +18,21 @@
 #include "esp_heap_caps.h"
 #include "qr.h"
 #include "share.h"
+#include "vault.h"
 #include "webadmin.h"
 
 static QueueHandle_t key_q, touch_q;
 
+static char recv_url[80];
+static const char *receive_handler(bool on) {   // the vault takes files from the computer while its screen is up
+    vault_set_receiving(on);
+    if (!on) return NULL;
+    char lines[4][48];
+    int n = webadmin_addresses(lines);
+    recv_url[0] = 0;
+    for (int i = 0; i < n; i++) if (!strncmp(lines[i], "http://192.", 11) || !strncmp(lines[i], "http://10.", 10) || !strncmp(lines[i], "http://172.", 11)) { snprintf(recv_url, sizeof recv_url, "%s/vault", lines[i]); break; }
+    return recv_url[0] ? recv_url : NULL;
+}
 static void fb_text(uint16_t *fb, int x, int y, const char *s, uint16_t color) {   // text in the 8 by 16 font, straight into the picture
     const a11_font_t *f = a11_font_get(1, false);
     for (; *s; s++, x += f->w) {
@@ -105,6 +116,7 @@ static void terminal_start(int cols, int rows) {
 void app_main(void) {
     launcher_guard_start();
     display_init();
+    files_set_receive_handler(receive_handler);
     ui_callbacks_t cbs = {.send = session_send, .terminal_reset = terminal_start, .run_app = run_app};
     int cols, rows;
     ui_init(&cbs, &cols, &rows);

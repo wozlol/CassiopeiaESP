@@ -928,10 +928,11 @@ static bool follow_link(int li) {
 typedef struct { char name[64]; bool dir, pack, all, hub, files, cam, term, loader; long size; } ent_t;
 static const char *(*files_handler)(void);
 void reader_set_files_handler(const char *(*h)(void)) { files_handler = h; }
-static void (*camera_text)(char *out, size_t cap), (*camera_open)(void);
+static void (*camera_text)(char *out, size_t cap), (*camera_open)(void), (*vault_handler)(void);
 static bool start_camera;
 void reader_set_camera_row(void (*text)(char *out, size_t cap), void (*open)(void)) { camera_text = text; camera_open = open; }
 void reader_start_camera(void) { start_camera = true; }
+void reader_set_vault_handler(void (*h)(void)) { vault_handler = h; }
 static bool doc_from_files;   // the document on screen came from the file manager, closing it goes back there
 static void run_files_row(void);
 static ent_t *ents;
@@ -1508,6 +1509,7 @@ static void run_files_row(void) {
     }
 }
 static void key_browse(uint16_t code) {
+    if (ctrl && alt && code == 22 && vault_handler && files_handler) { vault_handler(); run_files_row(); return; }   // Ctrl Alt S
     if (alt && code == HID_UP) code = HID_PGUP;   // Alt+Up and Alt+Down are Page Up and Page Down
     else if (alt && code == HID_DOWN) code = HID_PGDN;
     if (alt && code == HID_LEFT) bsel = 0;   // Alt+Left and Alt+Right are Home and End

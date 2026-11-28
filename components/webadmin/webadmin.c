@@ -1,6 +1,7 @@
 #include "brand.h"
 #include "mdns.h"
 #include "share.h"
+#include "vault.h"
 #include "webadmin.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -391,7 +392,19 @@ static bool parse_req(char *buf, req_t *r) {
     }
     return true;
 }
+static const char VAULT_PAGE[] =
+"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Receive</title>\n"
+"<style>body{font:17px system-ui,sans-serif;margin:20px;line-height:1.4}#z{border:2px dashed #888;border-radius:12px;padding:36px 16px;text-align:center}pre{white-space:pre-wrap}</style>\n"
+"<h2>Receive</h2><div id=z>Drop files or folders here<br><br><input type=file id=f multiple> <input type=file id=d webkitdirectory></div><pre id=o></pre>\n"
+"<script>var o=document.getElementById('o'),f=document.getElementById('f'),d=document.getElementById('d'),z=document.getElementById('z'),q=[],busy=0;\n"
+"function add(file,path){q.push([file,path]);go()}\n"
+"async function go(){if(busy)return;busy=1;while(q.length){var a=q.shift();o.textContent+=a[1]+' ... ';try{var r=await fetch('/api/vault?path='+encodeURIComponent(a[1]),{method:'PUT',headers:{'X-A11':'1'},body:a[0]});o.textContent+=(r.ok?'ok':'failed')+'\\n'}catch(e){o.textContent+='failed\\n'}}busy=0}\n"
+"f.onchange=function(){for(var x of f.files)add(x,x.name)};d.onchange=function(){for(var x of d.files)add(x,x.webkitRelativePath||x.name)};\n"
+"z.ondragover=function(e){e.preventDefault()};\n"
+"z.ondrop=function(e){e.preventDefault();function walk(en,p){if(en.isFile){en.file(function(file){add(file,p+en.name)})}else{var rd=en.createReader();rd.readEntries(function(es){es.forEach(function(c){walk(c,p+en.name+'/')})})}}for(var it of e.dataTransfer.items){var en=it.webkitGetAsEntry();if(en)walk(en,'')}};\n"
+"</script>\n";
 static void api_hearts(int fd, const req_t *r);
+static void api_vault_put(int fd, const req_t *r, const char *lead, size_t lead_n);
 static void handle(int fd) {
     char *buf = malloc(3200);
     if (!buf) return;
@@ -445,10 +458,17 @@ static void handle(int fd) {
     char want[48];
     snprintf(want, sizeof want, "a11s=%s", token);
     if (ask && !strstr(r.cookie, want)) { say(fd, 401, "login"); return; }   // with the code switched off, being able to reach the page is enough
-    bool plain_get = !strcmp(r.method, "GET") && (!strcmp(r.path, "/api/file") || !strncmp(r.path, "/hearts", 7));
+    bool plain_get = !strcmp(r.method, "GET") && (!strcmp(r.path, "/api/file") || !strncmp(r.path, "/hearts", 7) || !strcmp(r.path, "/vault"));
     if (!plain_get && !r.a11) { say(fd, 403, "forbidden"); return; }
     if (!sdcard_ok()) sdcard_mount();
     if (!strncmp(r.path, "/hearts", 7) && !strcmp(r.method, "GET")) { api_hearts(fd, &r); return; }
+    if (!strcmp(r.path, "/vault") && !strcmp(r.method, "GET")) {
+        if (!vault_receiving()) { say(fd, 404, "not found"); return; }
+        head(fd, 200, "text/html; charset=utf-8", (long)strlen(VAULT_PAGE), "");
+        send_all(fd, VAULT_PAGE, strlen(VAULT_PAGE));
+        return;
+    }
+    if (!strcmp(r.path, "/api/vault") && !strcmp(r.method, "PUT")) { api_vault_put(fd, &r, lead, lead_n); return; }
     if (!strcmp(r.path, "/api/info") && !strcmp(r.method, "GET")) api_info(fd);
     else if (!strcmp(r.path, "/api/ls") && !strcmp(r.method, "GET")) api_ls(fd, &r);
     else if (!strcmp(r.path, "/api/file") && !strcmp(r.method, "GET")) api_get_file(fd, &r);
@@ -514,6 +534,30 @@ static void api_hearts(int fd, const req_t *r) {
         return;
     }
     say(fd, 404, "not found");
+}
+
+// ---- the page and the upload for the vault, only while the handheld shows its receive screen
+static void api_vault_put(int fd, const req_t *r, const char *lead, size_t lead_n) {
+    char p[200];
+    if (!vault_receiving() || !vault_unlocked()) { say(fd, 404, "not found"); return; }
+    if (!qget(r, "path", p, sizeof p)) { say(fd, 400, "no name"); return; }
+    vf_t *v = vault_put_begin(p);
+    if (!v) { say(fd, 400, "that name cannot be used"); return; }
+    long left = r->clen;
+    bool ok = true;
+    if (lead_n) { size_t n = lead_n > (size_t)left ? (size_t)left : lead_n; ok = vault_put_write(v, lead, n); left -= (long)n; }
+    char *buf = malloc(16384);
+    struct timeval tv = {20, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    while (ok && left > 0 && buf) {
+        int k = recv(fd, buf, left > 16384 ? 16384 : (int)left, 0);
+        if (k <= 0) { ok = false; break; }
+        ok = vault_put_write(v, buf, (size_t)k);
+        left -= k;
+    }
+    free(buf);
+    ok = vault_put_end(v, ok && left == 0);
+    say(fd, ok ? 200 : 500, ok ? "ok" : "it did not finish and nothing was kept");
 }
 static void conn_task(void *arg) {
     int fd = (int)(intptr_t)arg;

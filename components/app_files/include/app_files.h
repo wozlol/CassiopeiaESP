@@ -11,3 +11,5 @@ void files_set_sound_handler(void (*handler)(const char *path));
 const char *files_take_doc(void);
 // The next run of the file manager opens this folder (a full path on the card), as thumbnails when asked, with that picture selected. Used once.
 void files_open_at(const char *dir, bool thumbs, const char *select);   // select: the name of the picture to start on, or NULL
+void files_open_vault(void);   // the next run of the file manager starts at the password of the vault
+void files_set_receive_handler(const char *(*handler)(bool on));   // only in the program that has Wi-Fi: starts or stops receiving, returns the address to open

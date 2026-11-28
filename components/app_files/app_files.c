@@ -12,6 +12,7 @@
 #include "app_camera.h"
 #include "app_icons.h"
 #include "app_popup.h"
+#include "vault.h"
 #include "app_sleep.h"
 #include "app_switch.h"
 #include "board.h"
@@ -44,7 +45,7 @@
 #define HID_UP 82
 static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
 
-typedef enum { ST_LIST, ST_CONFIRM, ST_NEWDIR, ST_MSG, ST_PICTURE, ST_NOCARD, ST_THUMBS, ST_PDEL, ST_POPUP } state_t;
+typedef enum { ST_LIST, ST_CONFIRM, ST_NEWDIR, ST_MSG, ST_PICTURE, ST_NOCARD, ST_THUMBS, ST_PDEL, ST_POPUP, ST_VPW, ST_VNEW, ST_VNEW2, ST_VERASE, ST_VRECV } state_t;
 static state_t state = ST_LIST;
 static char msg_text[200];
 static terminal_cell_t *scr, *back_buf;
@@ -188,6 +189,16 @@ static void apply_brightness(int idx) {
     status_led_set_brightness(BRIGHT[bright_idx]);   // the back light dims with the screen
     settings_set("bl", bright_idx);
 }
+// ---- the hidden vault. Nothing here is in the public documents.
+static char vpw[64], vpw1[64], vmsg[60];
+static int vpwl;
+static bool vault_start, vault_from_start;
+static const char *(*receive_handler)(bool on);
+static char vurl[80];
+void files_set_receive_handler(const char *(*h)(bool on)) { receive_handler = h; }
+void files_open_vault(void) { vault_start = true; }
+static bool in_vault(void) { return !strncmp(cwd, VAULT_MOUNT, strlen(VAULT_MOUNT)); }
+static void vault_begin(void) { vpw[0] = 0; vpwl = 0; vmsg[0] = 0; state = vault_exists() ? ST_VPW : ST_VNEW; }
 static popup_t pop;   // the menu of the file list
 #define POP_BACK 1000
 static void popup_open_list(void) {   // every key of the list that the line at the bottom has no room for
@@ -195,6 +206,15 @@ static void popup_open_list(void) {   // every key of the list that the line at 
     pop.title = cut_path[0] ? "Menu, one is cut" : "Menu";
     int n = 0;
     pop.items[n++] = (popup_item_t){"v", "Thumbnails", 'v'};
+    if (in_vault()) {
+        if (nents) pop.items[n++] = (popup_item_t){"d", "Delete", 'd'};
+        if (receive_handler) pop.items[n++] = (popup_item_t){"r", "Receive files", 'r'};
+        pop.items[n++] = (popup_item_t){"z", "Erase, new password", 'z'};
+        pop.items[n++] = (popup_item_t){"GUI", "Back", POP_BACK};
+        pop.n = n;
+        state = ST_POPUP;
+        return;
+    }
     if (nents) pop.items[n++] = (popup_item_t){"d", "Delete", 'd'};
     if (nents) pop.items[n++] = (popup_item_t){"x", cut_path[0] ? "Cut again" : "Cut", 'x'};
     if (cut_path[0]) pop.items[n++] = (popup_item_t){"p", "Paste here", 'p'};
@@ -273,6 +293,7 @@ static void hearts_toggle(int idx) {
     free(text); free(out);
 }
 static void browse(const char *dir) {
+    if (vault_unlocked() && strncmp(dir, VAULT_MOUNT, strlen(VAULT_MOUNT))) vault_lock();   // leaving the vault locks it
     if (!ents) ents = heap_caps_calloc(MAX_ENT, sizeof(ent_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     snprintf(cwd, sizeof cwd, "%s", dir);
     nents = 0; bsel = 0; btop = 0;
@@ -547,6 +568,29 @@ static void draw_screen(void) {
         footer("It asks again after a restart");
         return;
     }
+    if (state == ST_VPW || state == ST_VNEW || state == ST_VNEW2) {
+        header(state == ST_VPW ? "Password" : state == ST_VNEW ? "New password" : "Repeat it");
+        char stars[64] = "";
+        for (int i = 0; i < vpwl && i < 40; i++) stars[i] = '*';
+        snprintf(b, sizeof b, " %s_", stars);
+        put(3, 1, b, ATTR_BOLD);
+        if (vmsg[0]) put_flow(5, 1, vmsg, 0);
+        footer("Enter  Esc");
+        return;
+    }
+    if (state == ST_VERASE) {
+        header("Erase");
+        put_flow(2, 1, "Erase everything in it and choose a new password?", ATTR_BOLD);
+        footer("y erases   any other key cancels");
+        return;
+    }
+    if (state == ST_VRECV) {
+        header("Receive");
+        if (vurl[0]) { put_flow(2, 1, "On the computer, open:", 0); put_flow(4, 1, vurl, ATTR_BOLD); put_flow(7, 1, "Then drop files on the page.", 0); }
+        else put_flow(2, 1, "No address on the home Wi-Fi. Turn on Wi-Fi, Web admin and its Home Wi-Fi switch.", 0);
+        footer("Esc stops");
+        return;
+    }
     if (state == ST_NEWDIR) {
         header("New folder");
         put(2, 1, "Name for the new folder:", 0);
@@ -615,6 +659,15 @@ static void to_loader(void) {
 }
 static void key_list(uint16_t code) {
     char c = a11_hid_to_char(code, shift, false);
+    if (ctrl && alt && code == 22) { vault_from_start = false; vault_begin(); return; }   // Ctrl Alt S
+    if (in_vault() && (c == 'x' || c == 'p' || c == 'n' || c == 'c')) return;   // the vault is read, deleted from and filled from the computer only
+    if (in_vault() && c == 'z') { state = ST_VERASE; return; }
+    if (in_vault() && c == 'r' && receive_handler) {
+        const char *u = receive_handler(true);
+        snprintf(vurl, sizeof vurl, "%s", u ? u : "");
+        state = ST_VRECV;
+        return;
+    }
     if (alt && code == HID_UP) code = HID_PGUP;       // Alt with Up and Down is a page, with Left and Right the start and the end
     else if (alt && code == HID_DOWN) code = HID_PGDN;
     else if (alt && code == HID_LEFT) { bsel = 0; return; }
@@ -669,6 +722,37 @@ static void key_list(uint16_t code) {
     }
     else if (c == 'n') { nd_buf[0] = 0; state = ST_NEWDIR; }
 }
+static void vault_leave(void) { state = ST_LIST; if (vault_from_start) { vault_from_start = false; quit_app = APP_BACK; } }
+static void draw(void);
+static void key_vault(uint16_t code) {
+    char c = a11_hid_to_char(code, shift, false);
+    if (code == HID_ESC) { vault_leave(); return; }
+    if (code == HID_BACKSPACE) { if (vpwl) vpw[--vpwl] = 0; vmsg[0] = 0; return; }
+    if (code == HID_ENTER) {
+        vmsg[0] = 0;
+        if (state == ST_VPW) {
+            snprintf(vmsg, sizeof vmsg, "...");
+            draw();   // checking the password takes a moment
+            bool ok = vault_unlock(vpw);
+            memset(vpw, 0, sizeof vpw); vpwl = 0;
+            if (ok) { browse(VAULT_MOUNT); state = ST_LIST; vmsg[0] = 0; } else vault_leave();   // a wrong one just closes, nothing says why
+        } else if (state == ST_VNEW) {
+            if (vpwl < 8) snprintf(vmsg, sizeof vmsg, "At least 8 characters.");
+            else { memcpy(vpw1, vpw, sizeof vpw); memset(vpw, 0, sizeof vpw); vpwl = 0; state = ST_VNEW2; }
+        } else {
+            if (strcmp(vpw, vpw1)) { memset(vpw, 0, sizeof vpw); memset(vpw1, 0, sizeof vpw1); vpwl = 0; state = ST_VNEW; snprintf(vmsg, sizeof vmsg, "Not the same. Start again."); }
+            else {
+                snprintf(vmsg, sizeof vmsg, "...");
+                draw();
+                bool ok = vault_create(vpw);
+                memset(vpw, 0, sizeof vpw); memset(vpw1, 0, sizeof vpw1); vpwl = 0;
+                if (ok) { browse(VAULT_MOUNT); state = ST_LIST; vmsg[0] = 0; } else vault_leave();
+            }
+        }
+        return;
+    }
+    if (c >= 32 && c < 127 && vpwl < 60) { vpw[vpwl++] = c; vpw[vpwl] = 0; vmsg[0] = 0; }
+}
 static void key_newdir(uint16_t code) {
     char c = a11_hid_to_char(code, shift, false);
     size_t n = strlen(nd_buf);
@@ -706,6 +790,14 @@ static void handle_key(a11_event_t ev) {
     switch (state) {
         case ST_LIST: key_list(code); break;
         case ST_NEWDIR: key_newdir(code); break;
+        case ST_VPW: case ST_VNEW: case ST_VNEW2: key_vault(code); break;
+        case ST_VERASE:
+            if (a11_hid_to_char(code, false, false) == 'y') { vault_lock(); vault_begin(); state = ST_VNEW; vault_from_start = false; snprintf(vmsg, sizeof vmsg, "Everything in it will be erased."); }
+            else state = ST_LIST;
+            break;
+        case ST_VRECV:
+            if (code == HID_ESC || code == HID_ENTER) { if (receive_handler) receive_handler(false); state = ST_LIST; }
+            break;
         case ST_POPUP: {
             if (alt && code == HID_UP) code = HID_PGUP; else if (alt && code == HID_DOWN) code = HID_PGDN;
             int r = popup_key(&pop, code, a11_hid_to_char(code, false, false));
@@ -925,6 +1017,8 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
         }
         else { browse(ROOT); msg_back = ST_LIST; msg_show("The Camera Folder %s is not on this card. Open the folder you want and press c.", d + strlen(ROOT)); }
     }
+    vault_vfs_register();
+    if (vault_start) { vault_start = false; vault_from_start = true; vault_begin(); }
     int64_t last_draw = 0;
     while (!quit_app) {
         a11_event_t ev;
@@ -962,6 +1056,8 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
     if (state == ST_PICTURE) { from_thumbs = false; leave_picture(); }
     if (state == ST_THUMBS) thumbs_leave();
     if (quit_app != APP_SLEEP) camera_note_place(false);   // where the person was, for the next Ctrl and On
+    if (state == ST_VRECV && receive_handler) receive_handler(false);
+    vault_lock();
     imgview_cache_free();
     free(scr); free(back_buf);
     scr = back_buf = NULL;
