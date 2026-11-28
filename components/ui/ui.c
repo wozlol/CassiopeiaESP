@@ -364,7 +364,7 @@ static void draw_menu(void) {
     items[M_STATUS] = "Status";
     items[M_LIBRARY] = "Library, reader and files (restarts)";
     items[M_FILES] = "Files";
-    items[M_SHARE] = "Share hearts to a phone";
+    items[M_SHARE] = "Share hearts";
     items[M_LOADER] = "Back to the loader";
     menu_items_now = items;
     draw_list(r0, end, M_COUNT, menu_sel, menu_item);

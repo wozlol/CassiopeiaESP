@@ -44,8 +44,7 @@ static void scan_dir(const char *dir, const char *rel, int depth) {
         if (e->d_name[0] == '.' || strlen(e->d_name) > 60) continue;
         char sub[300], subrel[96];
         snprintf(sub, sizeof sub, "%.200s/%.60s", dir, e->d_name);
-        struct stat st;
-        if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (e->d_type != DT_DIR) continue;   // the listing says what each one is, no need to ask the card about every picture
         snprintf(subrel, sizeof subrel, "%.30s%s%.60s", rel, rel[0] ? "/" : "", e->d_name);
         scan_dir(sub, subrel, depth + 1);
     }

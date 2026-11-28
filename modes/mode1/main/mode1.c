@@ -68,7 +68,17 @@ static void share_draw(const char *head, const char *l1, const char *l2, const c
 // Share hearts: the web tool serves the hearted pictures to a phone. On a Wi-Fi network both are on, the screen shows one QR code with the address.
 // Without one the handheld makes its own network and shows two codes in a row: the first joins it, the second opens the page.
 static int share_screen(void) {
+    share_draw("Share hearts", "Looking for hearts...", "", "", NULL, "Esc stops");
     int count = share_scan();
+    if (count == 0) {
+        share_draw("Share hearts", "No hearted pictures yet.", "Heart some with Space,", "then share again.", NULL, "Esc goes back");
+        for (;;) {
+            a11_event_t ev;
+            if (xQueueReceive(key_q, &ev, pdMS_TO_TICKS(300)) != pdTRUE || !ev.down) continue;
+            display_raw(false);
+            return ev.code == A11_KEY_OFF ? 2 : 1;
+        }
+    }
     char b[48], ssid[24] = "", pass[12] = "", url[80] = "", join[80] = "";
     bool own = net_state() != NET_CONNECTED || !net_ip()[0];   // no home or hotspot network, so its own
     int step = 0;
