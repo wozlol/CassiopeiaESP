@@ -10,7 +10,9 @@
 #include "share.h"
 
 static const char *TAG = "share";
+#ifndef ROOT
 #define ROOT "/sdcard"
+#endif
 static char names[SHARE_MAX][96];
 static long sizes[SHARE_MAX];
 static int count;
@@ -116,5 +118,71 @@ bool share_stream(int i, int mode, int (*send)(void *, const uint8_t *, size_t),
     }
     free(ov); free(band); free(exif);
     jf_close(j);
+    return ok;
+}
+
+// ---- all of them as one zip file, stored without compression, written as it goes so nothing is held in memory
+static uint32_t crc_tab[256];
+static uint32_t crc_upd(uint32_t crc, const uint8_t *d, size_t n) {
+    if (!crc_tab[1]) for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; crc_tab[i] = c; }
+    crc = ~crc;
+    while (n--) crc = crc_tab[(crc ^ *d++) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+typedef struct { int (*send)(void *, const uint8_t *, size_t); void *ctx; uint32_t crc; uint32_t n; } zs_t;
+static int zsink(void *c, const uint8_t *d, size_t n) { zs_t *z = c; z->crc = crc_upd(z->crc, d, n); z->n += (uint32_t)n; return z->send(z->ctx, d, n); }
+static void p16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void p32(uint8_t *p, uint32_t v) { p16(p, v); p16(p + 2, v >> 16); }
+typedef struct { char name[64]; uint32_t crc, size, off; } zent_t;
+bool share_zip(int mode, int (*send)(void *, const uint8_t *, size_t), void *ctx) {
+    int n = share_scan();
+    zent_t *z = calloc((size_t)(n ? n : 1), sizeof *z);
+    if (!z) return false;
+    uint32_t off = 0;
+    bool ok = true;
+    int made = 0;
+    for (int i = 0; i < n && ok; i++) {
+        const char *base = strrchr(names[i], '/');
+        base = base ? base + 1 : names[i];
+        snprintf(z[made].name, sizeof z[made].name, "%.60s", base);
+        for (int k = 0, dup = 1; k < made; k++) if (!strcmp(z[k].name, z[made].name)) {   // the same name from another folder gets a number
+            char t[64], *dot = strrchr(base, '.');
+            snprintf(t, sizeof t, "%.*s_%d%s", dot ? (int)(dot - base) : (int)strlen(base), base, ++dup, dot ? dot : "");
+            snprintf(z[made].name, sizeof z[made].name, "%.60s", t);
+            k = -1;
+        }
+        size_t nl = strlen(z[made].name);
+        uint8_t h[30 + 64] = {0x50, 0x4B, 0x03, 0x04};
+        p16(h + 4, 20); p16(h + 6, 0x0808); p16(h + 8, 0); p16(h + 10, 0); p16(h + 12, 0x21);   // version, sizes follow the data, UTF-8 names, stored, 1980-01-01
+        p16(h + 26, (uint32_t)nl); p16(h + 28, 0);
+        memcpy(h + 30, z[made].name, nl);
+        z[made].off = off;
+        ok = send(ctx, h, 30 + nl) == 0;
+        zs_t zs = {send, ctx, 0, 0};
+        if (ok) ok = share_stream(i, mode, zsink, &zs);
+        uint8_t d[16] = {0x50, 0x4B, 0x07, 0x08};
+        p32(d + 4, zs.crc); p32(d + 8, zs.n); p32(d + 12, zs.n);
+        if (ok) ok = send(ctx, d, 16) == 0;
+        z[made].crc = zs.crc; z[made].size = zs.n;
+        off += (uint32_t)(30 + nl) + zs.n + 16;
+        made++;
+    }
+    uint32_t cd = off;
+    for (int i = 0; i < made && ok; i++) {
+        size_t nl = strlen(z[i].name);
+        uint8_t c[46 + 64] = {0x50, 0x4B, 0x01, 0x02};
+        p16(c + 4, 20); p16(c + 6, 20); p16(c + 8, 0x0808); p16(c + 10, 0); p16(c + 12, 0); p16(c + 14, 0x21);
+        p32(c + 16, z[i].crc); p32(c + 20, z[i].size); p32(c + 24, z[i].size); p16(c + 28, (uint32_t)nl);
+        p32(c + 42, z[i].off);
+        memcpy(c + 46, z[i].name, nl);
+        ok = send(ctx, c, 46 + nl) == 0;
+        off += (uint32_t)(46 + nl);
+    }
+    if (ok) {
+        uint8_t e[22] = {0x50, 0x4B, 0x05, 0x06};
+        p16(e + 8, (uint32_t)made); p16(e + 10, (uint32_t)made); p32(e + 12, off - cd); p32(e + 16, cd);
+        ok = send(ctx, e, 22) == 0;
+    }
+    free(z);
     return ok;
 }

@@ -12,3 +12,4 @@ long share_size(int i);
 int share_find(const char *rel);      // the number of a hearted picture, or -1
 // Sends picture i through send(), at mode 0 full (the file as it is), 1 half or 2 quarter of each side. send returns 0 when the bytes were taken.
 bool share_stream(int i, int mode, int (*send)(void *ctx, const uint8_t *d, size_t n), void *ctx);
+bool share_zip(int mode, int (*send)(void *ctx, const uint8_t *d, size_t n), void *ctx);   // all hearted pictures as one zip file, stored, written as it goes

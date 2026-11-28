@@ -490,10 +490,10 @@ static const char HEARTS_PAGE[] =
 "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Hearts</title>\n"
 "<style>body{font:17px system-ui,sans-serif;margin:14px;line-height:1.4}select{font:inherit;padding:8px 12px}img{width:100%;border-radius:8px;display:block;background:#ddd;min-height:120px}.p{margin:18px 0}.n{color:#666;font-size:14px;word-break:break-all}</style>\n"
 "<h2>Hearted pictures</h2><div>Size <select id=sz><option value=quarter>Quarter</option><option value=half>Half</option><option value=full>Full, as taken</option></select></div>\n"
-"<p id=st>Looking...</p><p><b>To put one in Photos:</b> touch and hold the picture, then choose Add to Photos (on Android, Download image).</p><div id=ls></div>\n"
+"<p><a id=zip href=\"#\" style=\"display:inline-block;padding:12px 16px;background:#06c;color:#fff;border-radius:8px;text-decoration:none\">Save all as hearts.zip</a><br><small>Then in Files tap hearts.zip, open the folder, Select, Select All, Share, Save Images.</small></p><p id=st>Looking...</p><p><b>To put one in Photos:</b> touch and hold the picture, then choose Add to Photos (on Android, Download image).</p><div id=ls></div>\n"
 "<script>var L=[],sz=document.getElementById('sz'),st=document.getElementById('st'),ls=document.getElementById('ls');\n"
 "function u(p){return '/hearts/get?s='+sz.value+'&p='+encodeURIComponent(p)}\n"
-"function show(){ls.innerHTML=L.map(function(p,i){return '<div class=p><div class=n>'+(i+1)+' of '+L.length+'  '+p+'</div><img loading=lazy src=\"'+u(p)+'\"></div>'}).join('');st.textContent=L.length+' pictures. The first ones load as you scroll.'}\n"
+"function show(){ls.innerHTML=L.map(function(p,i){return '<div class=p><div class=n>'+(i+1)+' of '+L.length+'  '+p+'</div><img loading=lazy src=\"'+u(p)+'\"></div>'}).join('');st.textContent=L.length+' pictures. The first ones load as you scroll.';document.getElementById('zip').href='/hearts/zip?s='+sz.value}\n"
 "fetch('/hearts/list').then(function(r){return r.json()}).then(function(j){L=j;show()});sz.onchange=show;</script>\n";
 static int share_sink(void *ctx, const uint8_t *d, size_t n) { return send_all(*(int *)ctx, d, n) ? 0 : 1; }
 static void api_hearts(int fd, const req_t *r) {
@@ -515,6 +515,17 @@ static void api_hearts(int fd, const req_t *r) {
         head(fd, 200, "application/json", (long)o, "");
         send_all(fd, out, o);
         free(out);
+        return;
+    }
+    if (!strcmp(r->path, "/hearts/zip")) {
+        char s[12] = "full";
+        qget(r, "s", s, sizeof s);
+        int mode = !strcmp(s, "half") ? 1 : !strcmp(s, "quarter") ? 2 : 0;
+        const char *h = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\"hearts.zip\"\r\nConnection: close\r\n\r\n";
+        if (!send_all(fd, h, strlen(h))) return;
+        int sfd = fd;
+        ESP_LOGI(TAG, "sending all hearts as a zip at %s", s);
+        share_zip(mode, share_sink, &sfd);
         return;
     }
     if (!strcmp(r->path, "/hearts/get")) {
