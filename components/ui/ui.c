@@ -2035,7 +2035,7 @@ static void draw_sec_capture(void) {
 
 static void draw_lock(void) {
     ov_clear();
-    const char *hint = " Type the PIN, then Enter    GUI and L opens the Library    GUI and Esc opens the loader";
+    const char *hint = " Type the PIN, then Enter    Esc opens the Library    GUI opens the loader";
     int end = orows - foot_h(hint);
     int r = header("Locked") + 2;
     r = ov_text(r, 1, "Enter your PIN", end) + 1;
@@ -2303,7 +2303,8 @@ bool ui_handle(a11_event_t *evp) {
 
     if (code == A11_HID_LEFT_SHIFT || code == A11_HID_LEFT_CTRL || code == A11_HID_LEFT_ALT) return state != UI_OFF;
     if (code == A11_HID_LEFT_GUI) {
-        if (state == UI_LOCK || state == UI_SEC_CAPTURE) return true;
+        if (state == UI_LOCK) { if (ev.down && !hold_guard) to_loader(); return true; }   // on the PIN screen GUI goes right to the loader, unless it is still the secret press
+        if (state == UI_SEC_CAPTURE) return true;
         if (ev.down) {
             gui_tap = true;
             if (hold_guard) { gui_tap = false; }   // still the keys from the secret press, not a shortcut
@@ -2324,8 +2325,7 @@ bool ui_handle(a11_event_t *evp) {
     if (!ev.down) return state != UI_OFF;
     if (state == UI_LOCK) {
         // The Library and the loader are open from the PIN screen. The Library holds no keys, and the loader is open to anyone who holds the unit.
-        if (gui && code == A11_HID_ESCAPE) to_loader();
-        if (gui && a11_hid_to_char(code, false, false) == 'l') { app_switch("library"); return true; }
+        if (code == A11_HID_ESCAPE) { app_switch("library"); return true; }   // Esc on the PIN screen goes right to the Library
         key_lock(code);
         return true;
     }
