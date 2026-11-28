@@ -286,11 +286,12 @@ static bool ck_load(jf_t *j, int my, int cc, int *pred) {
 // instead of for every byte. This is where nearly all of the time of a first look at a camera picture goes.
 #define GUARD 2560   // the most bytes one MCU can use, so within it the buffer needs no end check
 #define SK_EOB 0x400
-typedef struct fast { uint16_t dc[4][512]; uint16_t ac[4][512]; } fast_t;
+typedef struct fast { uint16_t dc[4][512]; uint16_t ac[4][512]; uint16_t acl[4][512]; } fast_t;   // acl: the codes as they are, length in the high byte and the symbol in the low byte
 static void fast_build(fast_t *F, const jf_t *j) {
     for (int t = 0; t < 4; t++) for (int i = 0; i < 512; i++) {
         F->dc[t][i] = j->dc[t].lut[i];   // length in the high byte, the size of the difference in the low byte
         uint16_t e = j->ac[t].lut[i], v = 0;
+        F->acl[t][i] = e;
         if (e) {
             int l = e >> 8, sym = e & 255, r = sym >> 4, sz = sym & 15;
             if (sz) v = (uint16_t)((l + sz) | ((r + 1) << 5));   // bits to step over (the code and the extra bits), and how far on the coefficients go
@@ -362,16 +363,152 @@ static void mcu_fast(ctx_t *x, bool inside) {
     j->acc = acc; j->cnt = cnt; j->bp = (int)(p - buf); j->eod = eod; j->marker = marker;
 }
 
+
+// The 8 by 8 inverse transform in whole numbers, the way the common JPEG library does it (accurate integer version). coef is already multiplied by the table.
+#define CB 13
+#define P1 2
+#define FX(x) ((int32_t)((x) * (1 << CB) + 0.5))
+#define DESC(x, n) (((x) + ((int32_t)1 << ((n) - 1))) >> (n))
+static void idct8_fast(const int16_t *coef, uint8_t *out) {
+    int32_t ws[64];
+    for (int c = 0; c < 8; c++) {
+        const int16_t *in = coef + c;
+        int32_t *w = ws + c;
+        if (!(in[8] | in[16] | in[24] | in[32] | in[40] | in[48] | in[56])) {
+            int32_t dc = (int32_t)in[0] * (1 << P1);
+            for (int r = 0; r < 8; r++) w[r * 8] = dc;
+            continue;
+        }
+        int32_t z2 = in[16], z3 = in[48];
+        int32_t z1 = (z2 + z3) * FX(0.541196100);
+        int32_t t2 = z1 + z3 * (-FX(1.847759065)), t3 = z1 + z2 * FX(0.765366865);
+        z2 = in[0]; z3 = in[32];
+        int32_t t0 = (z2 + z3) * (1 << CB), t1 = (z2 - z3) * (1 << CB);
+        int32_t t10 = t0 + t3, t13 = t0 - t3, t11 = t1 + t2, t12 = t1 - t2;
+        t0 = in[56]; t1 = in[40]; t2 = in[24]; t3 = in[8];
+        z1 = t0 + t3; z2 = t1 + t2; z3 = t0 + t2;
+        int32_t z4 = t1 + t3, z5 = (z3 + z4) * FX(1.175875602);
+        t0 *= FX(0.298631336); t1 *= FX(2.053119869); t2 *= FX(3.072711026); t3 *= FX(1.501321110);
+        z1 *= -FX(0.899976223); z2 *= -FX(2.562915447); z3 *= -FX(1.961570560); z4 *= -FX(0.390180644);
+        z3 += z5; z4 += z5;
+        t0 += z1 + z3; t1 += z2 + z4; t2 += z2 + z3; t3 += z1 + z4;
+        w[0] = DESC(t10 + t3, CB - P1); w[56] = DESC(t10 - t3, CB - P1);
+        w[8] = DESC(t11 + t2, CB - P1); w[48] = DESC(t11 - t2, CB - P1);
+        w[16] = DESC(t12 + t1, CB - P1); w[40] = DESC(t12 - t1, CB - P1);
+        w[24] = DESC(t13 + t0, CB - P1); w[32] = DESC(t13 - t0, CB - P1);
+    }
+    for (int r = 0; r < 8; r++) {
+        const int32_t *w = ws + r * 8;
+        uint8_t *o = out + r * 8;
+        int32_t z2 = w[2], z3 = w[6];
+        int32_t z1 = (z2 + z3) * FX(0.541196100);
+        int32_t t2 = z1 + z3 * (-FX(1.847759065)), t3 = z1 + z2 * FX(0.765366865);
+        int32_t t0 = (w[0] + w[4]) * (1 << CB), t1 = (w[0] - w[4]) * (1 << CB);
+        int32_t t10 = t0 + t3, t13 = t0 - t3, t11 = t1 + t2, t12 = t1 - t2;
+        t0 = w[7]; t1 = w[5]; t2 = w[3]; t3 = w[1];
+        z1 = t0 + t3; z2 = t1 + t2; z3 = t0 + t2;
+        int32_t z4 = t1 + t3, z5 = (z3 + z4) * FX(1.175875602);
+        t0 *= FX(0.298631336); t1 *= FX(2.053119869); t2 *= FX(3.072711026); t3 *= FX(1.501321110);
+        z1 *= -FX(0.899976223); z2 *= -FX(2.562915447); z3 *= -FX(1.961570560); z4 *= -FX(0.390180644);
+        z3 += z5; z4 += z5;
+        t0 += z1 + z3; t1 += z2 + z4; t2 += z2 + z3; t3 += z1 + z4;
+        int32_t v[8] = {DESC(t10 + t3, CB + P1 + 3), DESC(t11 + t2, CB + P1 + 3), DESC(t12 + t1, CB + P1 + 3), DESC(t13 + t0, CB + P1 + 3),
+                        DESC(t13 - t0, CB + P1 + 3), DESC(t12 - t1, CB + P1 + 3), DESC(t11 - t2, CB + P1 + 3), DESC(t10 - t3, CB + P1 + 3)};
+        for (int k = 0; k < 8; k++) { int p = v[k] + 128; o[k] = (uint8_t)(p < 0 ? 0 : p > 255 ? 255 : p); }
+    }
+}
+
+// An MCU in the wanted part, shrunk to n by n for each block (n is 2, 4 or 8). The values that the shrunk block uses are read, and the rest of the
+// block is stepped over with the quick tables.
+static const uint8_t KMAX[9] = {0, 0, 4, 0, 24, 0, 0, 0, 63};   // the last place in the zigzag order that a block shrunk to n by n uses
+static void mcu_window(ctx_t *x) {
+    jf_t *j = x->j;
+    const fast_t *F = x->F;
+    const int n = x->n, kmax = KMAX[n];
+    uint32_t acc = j->acc;
+    int cnt = j->cnt, marker = j->marker;
+    const uint8_t *buf = j->buf, *p = buf + j->bp, *endp = buf + j->bn;
+    bool eod = j->eod;
+    for (int ci = 0; ci < j->nc; ci++) {
+        const comp_t *c = &j->c[ci];
+        const uint16_t *tdc = F->dc[c->dct], *tac = F->ac[c->act], *tal = F->acl[c->act], *q = j->q[c->tq];
+        for (int bi = 0, nb = c->h * c->v; bi < nb; bi++) {
+            FILL();
+            uint16_t e = tdc[acc >> 23];
+            int s, l;
+            if (e) { l = e >> 8; s = e & 255; }
+            else s = long_code(&j->dc[c->dct], acc, &l);
+            acc <<= l; cnt -= l;
+            int diff = 0;
+            if (s) {
+                if (s > 16) s = 16;
+                FILL();
+                int v = (int)(acc >> (32 - s));
+                acc <<= s; cnt -= s;
+                diff = extend(v, s);
+            }
+            x->pred[ci] += diff;
+            int16_t *coef = x->coef;
+            memset(coef, 0, sizeof x->coef);
+            coef[0] = (int16_t)(x->pred[ci] * q[0]);
+            bool ac = false;
+            int k = 1;
+            while (k <= kmax) {   // the places this size uses
+                FILL();
+                uint16_t t = tal[acc >> 23];
+                int sym;
+                if (t) { l = t >> 8; sym = t & 255; }
+                else sym = long_code(&j->ac[c->act], acc, &l);
+                acc <<= l; cnt -= l;
+                int r = sym >> 4, sz = sym & 15;
+                if (!sz) { if (r == 15) { k += 16; continue; } k = 64; break; }
+                k += r;
+                if (k > 63) { k = 64; break; }
+                FILL();
+                int v = extend((int)(acc >> (32 - sz)), sz);
+                acc <<= sz; cnt -= sz;
+                int nat = ZZ[k];
+                if ((nat & 7) < n && (nat >> 3) < n) { coef[nat] = (int16_t)(v * q[nat]); ac = true; }
+                k++;
+            }
+            while (k < 64) {   // the rest is only stepped over
+                FILL();
+                uint32_t a = tac[acc >> 23];
+                if (a) {
+                    int t = (int)(a & 31);
+                    acc <<= t; cnt -= t;
+                    if (a & SK_EOB) break;
+                    k += (int)(a >> 5) & 31;
+                } else {
+                    int sym = long_code(&j->ac[c->act], acc, &l);
+                    acc <<= l; cnt -= l;
+                    int r = sym >> 4, sz = sym & 15;
+                    if (sz) { FILL(); acc <<= sz; cnt -= sz; k += r + 1; }
+                    else if (r == 15) k += 16;
+                    else break;
+                }
+            }
+            uint8_t *o = x->blk[ci][bi];
+            if (!ac) {   // only the first value: the whole block is one level
+                int pv = (int)lrintf(coef[0] * 0.125f) + 128;
+                memset(o, pv < 0 ? 0 : pv > 255 ? 255 : pv, (size_t)n * n);
+            } else if (n == 8) idct8_fast(coef, o);
+            else idct_n(coef, n, o);
+        }
+    }
+    j->acc = acc; j->cnt = cnt; j->bp = (int)(p - buf); j->eod = eod; j->marker = marker;
+}
+
 // Reads one MCU, and when it is in the wanted part turns it into pixels.
 static void do_mcu(ctx_t *x, int mx, int my, int mcu) {
     jf_t *j = x->j;
     int n = x->n;
     if (j->ri && mcu && mcu % j->ri == 0) { restart_sync(j); x->pred[0] = x->pred[1] = x->pred[2] = 0; }
     bool inside = mx >= x->mx0 && mx <= x->mx1 && my >= x->my0;
-    bool quick = x->F && (!inside || n == 1);
+    bool quick = x->F != NULL;
     if (quick) {
         if (j->bn - j->bp < GUARD && !j->at_eof) fill_more(j);
-        mcu_fast(x, inside);
+        if (!inside || n == 1) mcu_fast(x, inside); else mcu_window(x);
     }
     for (int ci = 0; ci < j->nc && !quick; ci++) {
         comp_t *c = &j->c[ci];

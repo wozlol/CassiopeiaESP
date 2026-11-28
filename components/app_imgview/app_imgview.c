@@ -222,14 +222,26 @@ static void free_all(void) { free_rasters(); if (gifd) { gif_close(gifd); gifd =
 // ---------- the pictures kept ready ----------
 // For each big camera picture that was looked at or is about to be: the decoder with its index and the small copy of the whole picture. Coming
 // back to one, or flipping to the next, then needs no decoding. A task makes the ones next to the picture on screen while it is looked at.
-struct pc_s { char path[260]; jf_t *jf; int w, h, orient; uint16_t *ov; int ovw, ovh; int64_t used; volatile int state; volatile int making; };   // state: 0 free, 1 being made, 2 ready. making: a task is on its small copy right now
+struct pc_s { char path[260]; jf_t *jf; int w, h, orient; uint16_t *ov; int ovw, ovh; uint16_t *win; int winw, winh, wind, winx0, winy0; int64_t used; volatile int state; volatile int making; };   // state: 0 free, 1 being made, 2 ready. making: a task is on its small copy right now
 #define PC_N 6
 #define PC_MAX_OV (3 * 1024 * 1024)   // the small copies together
 static pc_t pcs[PC_N];
 static SemaphoreHandle_t pc_lock;
 static void pc_init(void) { if (!pc_lock) pc_lock = xSemaphoreCreateRecursiveMutex(); }
-static void pc_drop(pc_t *e) { if (e->jf) jf_close(e->jf); free(e->ov); memset(e, 0, sizeof *e); }
+static void pc_drop(pc_t *e) { if (e->jf) jf_close(e->jf); free(e->ov); free(e->win); memset(e, 0, sizeof *e); }
 static pc_t *pc_find(const char *path) { for (int i = 0; i < PC_N; i++) if (pcs[i].state && !strcmp(pcs[i].path, path)) return &pcs[i]; return NULL; }
+#define PC_MAX_WIN (4 * 1024 * 1024)   // the zoomed parts kept for the pictures, together
+static size_t pc_win_bytes(void) { size_t n = 0; for (int i = 0; i < PC_N; i++) if (pcs[i].win) n += (size_t)pcs[i].winw * pcs[i].winh * 2; return n; }
+static void pc_trim_win(void) {   // the saved parts of other pictures stay within their share of memory, the one on screen is kept
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    while (pc_win_bytes() > PC_MAX_WIN) {
+        pc_t *best = NULL;
+        for (int i = 0; i < PC_N; i++) if (pcs[i].win && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
+        if (!best) break;
+        free(best->win); best->win = NULL;
+    }
+    xSemaphoreGiveRecursive(pc_lock);
+}
 static size_t pc_bytes(void) { size_t n = 0; for (int i = 0; i < PC_N; i++) if (pcs[i].ov) n += (size_t)pcs[i].ovw * pcs[i].ovh * 2; return n; }
 static pc_t *pc_slot(void) {   // a free place, or the one used least recently that is not on screen and not being made
     pc_t *best = NULL;
@@ -688,7 +700,13 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
         raster_t *r = &R[1];
         bool have = r->px && r->den == dt && lx >= r->x0 && ly >= r->y0 && hx < r->x0 + r->w * dt && hy < r->y0 + r->h * dt;
         if (have) return r;
-        int mx = (int)(fmaxf(vw, vh) * 0.6f);   // room around
+        if (cur->win && cur->wind == dt && lx >= cur->winx0 && ly >= cur->winy0 && hx < cur->winx0 + cur->winw * dt && hy < cur->winy0 + cur->winh * dt) {   // made on an earlier visit
+            if (r->px && !r->shared) free(r->px);
+            r->px = cur->win; r->w = cur->winw; r->h = cur->winh; r->den = dt; r->x0 = cur->winx0; r->y0 = cur->winy0; r->shared = true;
+            ESP_LOGI(TAG, "part %dx%d at 1/%d from the saved one", cur->winw * dt, cur->winh * dt, dt);
+            return r;
+        }
+        int mx = (int)(fmaxf(vw, vh) * 0.4f);   // room around
         long area_cap = 1500000L * dt * dt;     // at most about 1.5 million decoded pixels
         for (;;) {
             long wx = (long)(hx - lx + 1) + 2L * mx, wy = (long)(hy - ly + 1) + 2L * mx;
@@ -703,7 +721,7 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
         if (y1 > rawH) y1 = rawH;
         int ww = ((x1 - x0) / dt) * dt, hh = ((y1 - y0) / dt) * dt;
         if (ww < dt || hh < dt) return NULL;
-        free(r->px); r->px = NULL;
+        if (r->px) { if (!r->shared) free(r->px); else if (r->px == cur->win) { free(cur->win); cur->win = NULL; } r->px = NULL; r->shared = false; }
         label("Loading...");
         r->px = heap_caps_malloc((size_t)(ww / dt) * (hh / dt) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!r->px) {   // memory is short: what was made ahead for other pictures goes, then it is tried once more
@@ -719,6 +737,10 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
         ESP_LOGI(TAG, "part %dx%d at 1/%d decoded in %lld ms", ww, hh, dt, (long long)((esp_timer_get_time() - td) / 1000));
         if (!okd) { free(r->px); r->px = NULL; fail("Not enough memory for that part of the picture."); return NULL; }
         r->w = ww / dt; r->h = hh / dt; r->den = dt; r->x0 = x0; r->y0 = y0;
+        free(cur->win);   // the entry keeps this part, so coming back to this picture at this zoom shows it at once
+        cur->win = r->px; cur->winw = r->w; cur->winh = r->h; cur->wind = dt; cur->winx0 = x0; cur->winy0 = y0;
+        r->shared = true;
+        pc_trim_win();
         return r;
     }
     int dt = den_ideal(z);
