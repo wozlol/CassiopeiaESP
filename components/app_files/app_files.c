@@ -317,6 +317,7 @@ static void preload_around(int idx, int dir) {
     int pv = next_picture(idx, -dir);
     const char *pe = pv != idx ? strrchr(ents[pv].name, '.') : NULL;
     if (pv != idx && pe && (!strcasecmp(pe, ".jpg") || !strcasecmp(pe, ".jpeg"))) { snprintf(buf[n], sizeof buf[n], "%.255s/%.100s", cwd, ents[pv].name); paths[n] = buf[n]; n++; }
+    imgview_scan_dir(cwd, ents[idx].name);
     if (n) imgview_preload(paths, n);
 }
 // keep_view: carry the zoom and place over from the picture that was on screen. dir: which way the person is going.
@@ -728,11 +729,17 @@ static void handle_key(a11_event_t ev) {
             if (ctrl && code == HID_BACKSPACE) { if (ntp) request_delete(tpics[tsel], true); break; }
             if (code == HID_SPACE) { if (ntp) hearts_toggle(tpics[tsel]); break; }   // hearts work here too
             if (tc == 'c') { camera_here(); break; }
-            if (code == HID_LEFT && tsel > 0) tsel--;
-            else if (code == HID_RIGHT && tsel + 1 < ntp) tsel++;
-            else if (code == HID_UP && tsel >= TCOLS) tsel -= TCOLS;
-            else if (code == HID_DOWN && tsel + TCOLS < ntp) tsel += TCOLS;
-            else if (code == HID_DOWN && tsel + 1 < ntp) tsel = ntp - 1;
+            if (code == HID_LEFT) tsel = tsel > 0 ? tsel - 1 : ntp - 1;               // the ends loop round
+            else if (code == HID_RIGHT) tsel = tsel + 1 < ntp ? tsel + 1 : 0;
+            else if (code == HID_UP) {
+                if (tsel >= TCOLS) tsel -= TCOLS;
+                else { int last = ((ntp - 1) / TCOLS) * TCOLS + tsel; tsel = last < ntp ? last : ntp - 1; }   // from the top row to the bottom, same column when there is one
+            }
+            else if (code == HID_DOWN) {
+                if (tsel + TCOLS < ntp) tsel += TCOLS;
+                else if (tsel < ((ntp - 1) / TCOLS) * TCOLS) tsel = ntp - 1;   // a short last row
+                else tsel %= TCOLS;                                              // from the bottom row to the top
+            }
             else if (code == HID_PGUP) tsel = tsel >= 12 ? tsel - 12 : 0;
             else if (code == HID_PGDN) tsel = tsel + 12 < ntp ? tsel + 12 : ntp - 1;
             else if (code == HID_ENTER) {

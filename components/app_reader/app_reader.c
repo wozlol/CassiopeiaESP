@@ -182,7 +182,7 @@ static state_t menu_back = ST_BROWSE;
 static bool gui_tap;
 static void to_loader(void);
 static app_exit_t quit_app;   // set when the person leaves, the loop in reader_app then returns
-#define MENU_N 8
+#define MENU_N 9
 static void draw_menu(void) {
     display_set_scrollbar(0, 0, 0);
     clear();
@@ -199,7 +199,8 @@ static void draw_menu(void) {
     int sm = app_sleep_minutes(settings_get("libsleep", 0));
     if (sm) snprintf(items[5], sizeof items[5], "Sleep after idle on battery   < %d min >", sm); else snprintf(items[5], sizeof items[5], "Sleep after idle on battery   < never >");
     snprintf(items[6], sizeof items[6], "[%c] Do not sleep on USB power", settings_get("nosleepusb", 1) ? 'x' : ' ');
-    snprintf(items[7], sizeof items[7], "Close");
+    snprintf(items[7], sizeof items[7], "[%c] Save quick copies of pictures on the card", settings_get("quickcopy", 1) ? 'x' : ' ');
+    snprintf(items[8], sizeof items[8], "Close");
     int first = rows >= 12 ? 2 : 1;   // a blank row under the title when there is room
     int vis = rows - first;
     if (vis < 1) vis = 1;
@@ -1540,12 +1541,14 @@ static void key_menu(uint16_t code) {
         else if (menu_sel == 4) apply_brightness(bright_idx + d);
         else if (menu_sel == 5) { int s = settings_get("libsleep", 0) + d; if (s >= 0 && s < APP_SLEEP_STEPS) settings_set("libsleep", s); }
         else if (menu_sel == 6) settings_set("nosleepusb", !settings_get("nosleepusb", 1));
+        else if (menu_sel == 7) settings_set("quickcopy", !settings_get("quickcopy", 1));
     }
     else if (code == HID_ENTER) {
         if (menu_sel == 0) quit_app = APP_BACK; else if (menu_sel == 1) to_loader();
         else if (menu_sel == 5) { int s = (settings_get("libsleep", 0) + 1) % APP_SLEEP_STEPS; settings_set("libsleep", s); }
         else if (menu_sel == 6) settings_set("nosleepusb", !settings_get("nosleepusb", 1));
-        else if (menu_sel == 7) state = menu_back;
+        else if (menu_sel == 7) settings_set("quickcopy", !settings_get("quickcopy", 1));
+        else if (menu_sel == 8) state = menu_back;
     }
     else if (code == HID_ESC) state = menu_back;
 }

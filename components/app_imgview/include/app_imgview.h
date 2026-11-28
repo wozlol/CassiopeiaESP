@@ -43,3 +43,4 @@ void imgview_note(const char *text);   // a small note over the picture, digits 
 void imgview_redraw(void);   // draws the picture again, which also clears a note
 bool imgview_animating(void);   // an animated GIF is playing
 void imgview_set_quiet(bool q);   // true: no Loading note and no other note is drawn on the picture, for changes made by the slide show
+void imgview_scan_dir(const char *dir, const char *current);   // the folder being looked at, so quick copies can be made for its other pictures while nothing else is going on

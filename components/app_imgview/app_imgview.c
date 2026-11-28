@@ -1,10 +1,12 @@
 // The picture viewer. JPEG goes through the hardware friendly decoder at the size the view needs. PNG goes through a small streaming decoder of
 // our own that shrinks while it decodes, so a big PNG never needs its full size in memory. Either way the picture on screen is made from a
 // decoded copy that is only as big as the current zoom needs, and a limit from the free memory sets how far a very large picture can zoom.
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include "app_imgview.h"
 #include "board.h"
@@ -14,6 +16,7 @@
 #include "esp_timer.h"
 #include "jpeg_decoder.h"
 #include "miniz.h"
+#include "settings.h"
 #include "rom/tjpgd.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -227,8 +230,8 @@ static void free_all(void) { free_rasters(); if (gifd) { gif_close(gifd); gifd =
 // ---------- the pictures kept ready ----------
 // For each big camera picture that was looked at or is about to be: the decoder with its index and the small copy of the whole picture. Coming
 // back to one, or flipping to the next, then needs no decoding. A task makes the ones next to the picture on screen while it is looked at.
-struct pc_s { char path[260]; jf_t *jf; int w, h, orient; uint16_t *ov; int ovw, ovh; uint16_t *win; int winw, winh, wind, winx0, winy0; int64_t used; volatile int state; volatile int making; };   // state: 0 free, 1 being made, 2 ready. making: a task is on its small copy right now
-#define PC_N 6
+struct pc_s { char path[260]; uint32_t key; volatile int unsaved; jf_t *jf; int w, h, orient; uint16_t *ov; int ovw, ovh; uint16_t *win; int winw, winh, wind, winx0, winy0; int64_t used; volatile int state; volatile int making; };   // state: 0 free, 1 being made, 2 ready. making: a task is on its small copy right now
+#define PC_N 8
 #define PC_MAX_OV (3 * 1024 * 1024)   // the small copies together
 static pc_t pcs[PC_N];
 static SemaphoreHandle_t pc_lock;
@@ -281,7 +284,64 @@ static bool pc_open(pc_t *e, const char *path) {
     if (!jf || (long)w * h <= 2000000L) { if (jf) jf_close(jf); return false; }
     snprintf(e->path, sizeof e->path, "%s", path);
     e->jf = jf; e->w = w; e->h = h; e->orient = o;
+    struct stat st;
+    uint32_t k = 2166136261u;   // names the quick copy: the path, the size and the time of the file
+    for (const char *c = path; *c; c++) k = (k ^ (uint8_t)*c) * 16777619u;
+    if (stat(path, &st) == 0) { k = (k ^ (uint32_t)st.st_size) * 16777619u; k = (k ^ (uint32_t)st.st_mtime) * 16777619u; }
+    e->key = k;
     return true;
+}
+
+// ---- quick copies on the card. The small copy of a picture and its index are kept in a folder of the card, so the next look at it, even after a
+// restart, reads about 0.4 MB instead of reading and decoding the whole file.
+#define QDIR "/sdcard/.cache"
+#define QMAGIC 0x32515721u
+typedef struct { uint32_t magic, key, ckn; uint16_t w, h, ovw, ovh, cks; } qhdr_t;
+static bool quick_on(void) { return settings_get("quickcopy", 1) != 0; }
+static void q_path(const pc_t *e, char *out, size_t cap, bool tmp) { snprintf(out, cap, QDIR "/%08lx.%c", (unsigned long)e->key, tmp ? 't' : 'q'); }
+static bool q_exists(const pc_t *e) { char p[64]; struct stat st; q_path(e, p, sizeof p, false); return stat(p, &st) == 0; }
+static bool q_load(pc_t *e, uint16_t **px_out) {
+    char p[64];
+    q_path(e, p, sizeof p, false);
+    FILE *f = fopen(p, "rb");
+    if (!f) return false;
+    size_t ovw = (size_t)(e->w / 8 * 8) / 8, ovh = (size_t)(e->h / 8 * 8) / 8, n = jf_index_count(e->jf), cks = jf_index_ck_size();
+    qhdr_t h;
+    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == QMAGIC && h.key == e->key && h.w == e->w && h.h == e->h && h.ovw == ovw && h.ovh == ovh && h.ckn == n && h.cks == cks;
+    uint16_t *px = NULL;
+    void *ck = NULL;
+    uint8_t *set = NULL;
+    if (ok) {
+        px = heap_caps_malloc(ovw * ovh * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        ck = heap_caps_malloc(n * cks, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        set = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        ok = px && ck && set && fread(px, 2, ovw * ovh, f) == ovw * ovh && fread(ck, cks, n, f) == n && fread(set, 1, n, f) == n;
+    }
+    fclose(f);
+    if (ok) ok = jf_index_import(e->jf, ck, set);
+    free(ck); free(set);
+    if (!ok) { free(px); return false; }
+    *px_out = px;
+    return true;
+}
+static void q_save(pc_t *e) {
+    if (!quick_on() || !e->ov || !jf_indexed(e->jf)) return;
+    mkdir(QDIR, 0777);
+    size_t n = jf_index_count(e->jf), cks = jf_index_ck_size();
+    void *ck = heap_caps_malloc(n * cks, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *set = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char pt[64], pq[64];
+    q_path(e, pt, sizeof pt, true); q_path(e, pq, sizeof pq, false);
+    bool ok = ck && set && jf_index_export(e->jf, ck, set);
+    FILE *f = ok ? fopen(pt, "wb") : NULL;
+    if (f) {
+        qhdr_t h = {QMAGIC, e->key, (uint32_t)n, (uint16_t)e->w, (uint16_t)e->h, (uint16_t)e->ovw, (uint16_t)e->ovh, (uint16_t)cks};
+        size_t ovn = (size_t)e->ovw * e->ovh;
+        ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(e->ov, 2, ovn, f) == ovn && fwrite(ck, cks, n, f) == n && fwrite(set, 1, n, f) == n;
+        fclose(f);
+        if (ok) { remove(pq); rename(pt, pq); } else remove(pt);
+    }
+    free(ck); free(set);
 }
 static bool pc_make_ov(pc_t *e) {   // the whole picture at one eighth. This pass also makes the index
     for (;;) {   // only one task works on a picture at a time, a second one waits and then finds it done
@@ -292,13 +352,19 @@ static bool pc_make_ov(pc_t *e) {   // the whole picture at one eighth. This pas
         vTaskDelay(pdMS_TO_TICKS(30));
     }
     int rw = (e->w / 8) * 8, rh = (e->h / 8) * 8;
-    uint16_t *px = heap_caps_malloc((size_t)(rw / 8) * (rh / 8) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!px) { e->making = 0; return false; }
     int64_t t0 = esp_timer_get_time();
-    if (!jf_region(e->jf, 8, 0, 0, rw, rh, px)) { free(px); e->making = 0; return false; }
-    ESP_LOGI(TAG, "%s: whole picture at 1/8 and the index in %lld ms, %d ms of that reading the card", e->path, (long long)((esp_timer_get_time() - t0) / 1000), jf_io_ms(e->jf));
+    uint16_t *px = NULL;
+    bool from_card = quick_on() && q_load(e, &px);
+    if (from_card) ESP_LOGI(TAG, "%s: small copy and index from the card in %lld ms", e->path, (long long)((esp_timer_get_time() - t0) / 1000));
+    else px = heap_caps_malloc((size_t)(rw / 8) * (rh / 8) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!px) { e->making = 0; return false; }
+    if (!from_card) {
+        if (!jf_region(e->jf, 8, 0, 0, rw, rh, px)) { free(px); e->making = 0; return false; }
+        ESP_LOGI(TAG, "%s: whole picture at 1/8 and the index in %lld ms, %d ms of that reading the card", e->path, (long long)((esp_timer_get_time() - t0) / 1000), jf_io_ms(e->jf));
+    }
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
     e->ov = px; e->ovw = rw / 8; e->ovh = rh / 8;
+    e->unsaved = !from_card;   // the preload task writes the quick copy when it has a moment
     e->making = 0;
     pc_trim();
     xSemaphoreGiveRecursive(pc_lock);
@@ -331,6 +397,65 @@ static char pre_paths[4][260];
 static int pre_n;
 static volatile int pre_gen;
 static TaskHandle_t pre_task;
+static char scan_dir[260], scan_cur[64];
+static volatile int scanning;
+static int name_cmp(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
+static void save_unsaved(void) {   // quick copies of what the person looked at
+    for (;;) {
+        pc_t *e = NULL;
+        xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+        for (int i = 0; i < PC_N; i++) if (pcs[i].state == 2 && pcs[i].ov && pcs[i].unsaved && !pcs[i].making) { e = &pcs[i]; break; }
+        if (e) { e->unsaved = 0; e->making = 1; }
+        xSemaphoreGiveRecursive(pc_lock);
+        if (!e) return;
+        q_save(e);
+        xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+        e->making = 0;
+        xSemaphoreGiveRecursive(pc_lock);
+    }
+}
+// With nothing else to do, makes quick copies for the other pictures of the folder, nearest first, going on the way the person is going.
+static void scan_folder(int gen) {
+    if (!quick_on() || !scan_dir[0]) return;
+    int cap = 1024, n = 0;
+    char (*names)[64] = heap_caps_malloc((size_t)cap * 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    DIR *d = opendir(scan_dir);
+    if (!names || !d) { if (d) closedir(d); free(names); return; }
+    struct dirent *de;
+    while ((de = readdir(d)) && n < cap) {
+        const char *x = strrchr(de->d_name, '.');
+        if (de->d_name[0] == '.' || !x || strlen(de->d_name) >= 64 || (strcasecmp(x, ".jpg") && strcasecmp(x, ".jpeg"))) continue;
+        snprintf(names[n++], 64, "%s", de->d_name);
+    }
+    closedir(d);
+    qsort(names, (size_t)n, 64, name_cmp);
+    int ci = 0;
+    for (int i = 0; i < n; i++) if (!strcasecmp(names[i], scan_cur)) ci = i;
+    scanning = 1;
+    for (int step = 1; step < 2 * n && gen == pre_gen; step++) {
+        int i = (step & 1) ? ci + (step + 1) / 2 : ci - step / 2;   // ahead, behind, further ahead, further behind
+        if (i < 0 || i >= n) continue;
+        pc_t *t = heap_caps_calloc(1, sizeof *t, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!t) break;
+        char path[300];
+        snprintf(path, sizeof path, "%s/%s", scan_dir, names[i]);
+        xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+        pc_t *have = pc_find(path);
+        xSemaphoreGiveRecursive(pc_lock);
+        if (!have && pc_open(t, path)) {
+            if (!q_exists(t) && pc_make_ov(t)) q_save(t);
+        }
+        pc_drop(t);
+        free(t);
+        vTaskDelay(pdMS_TO_TICKS(40));
+    }
+    scanning = 0;
+    free(names);
+}
+void imgview_scan_dir(const char *dir, const char *current) {
+    snprintf(scan_dir, sizeof scan_dir, "%s", dir);
+    snprintf(scan_cur, sizeof scan_cur, "%s", current);
+}
 static void preload_task(void *arg) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -356,6 +481,8 @@ static void preload_task(void *arg) {
                 e->state = 2; e->used = esp_timer_get_time() - 1000000;   // made ahead, so it is the first to go if room is needed
                 xSemaphoreGiveRecursive(pc_lock);
             }
+            save_unsaved();
+            if (gen == pre_gen) scan_folder(gen);
         } while (gen != pre_gen);
     }
 }
@@ -376,6 +503,7 @@ void imgview_cache_free(void) {
         bool busy = false;
         xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
         for (int k = 0; k < PC_N; k++) if (pcs[k].state == 1 || pcs[k].making) busy = true;
+        if (scanning) busy = true;
         xSemaphoreGiveRecursive(pc_lock);
         if (!busy) break;
         vTaskDelay(pdMS_TO_TICKS(100));

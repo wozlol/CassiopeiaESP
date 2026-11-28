@@ -647,3 +647,23 @@ bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) 
     __atomic_store_n(&j->busy, 0, __ATOMIC_RELEASE);
     return ok;
 }
+
+// The index can be kept elsewhere, for a later visit to the same picture.
+size_t jf_index_count(const jf_t *j) { return (size_t)j->mcuy * j->ckcols; }
+size_t jf_index_ck_size(void) { return sizeof(ck_t); }
+bool jf_index_export(const jf_t *j, void *ck, uint8_t *set) {
+    if (!j->indexed || !j->ck || !j->ck_set) return false;
+    memcpy(ck, j->ck, jf_index_count(j) * sizeof(ck_t));
+    memcpy(set, j->ck_set, jf_index_count(j));
+    return true;
+}
+bool jf_index_import(jf_t *j, const void *ck, const uint8_t *set) {
+    size_t n = jf_index_count(j);
+    if (!j->ck) j->ck = heap_caps_calloc(n, sizeof(ck_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!j->ck_set) j->ck_set = heap_caps_calloc(n, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!j->ck || !j->ck_set) return false;
+    memcpy(j->ck, ck, n * sizeof(ck_t));
+    memcpy(j->ck_set, set, n);
+    j->indexed = true;
+    return true;
+}
