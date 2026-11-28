@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "clipboard.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
@@ -69,6 +70,12 @@ int webadmin_addresses(char out[4][48]) {
 // ---- small http helpers
 typedef struct { char method[8], path[300], query[400], cookie[100], host[80]; long clen; bool a11; } req_t;
 
+// Buffers for a transfer come from the large memory first. The fast memory is short in this program, and an upload of more than a few kilobytes
+// could not get its buffer.
+static void *big_buf(size_t n) {
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+}
 // ---- A connection is either plain or wrapped in TLS. The Share hearts page is only served wrapped, because a phone only offers its share sheet for
 // saving to Photos on a secure page.
 #define TLS_MAX 64
@@ -254,7 +261,7 @@ static void api_get_file(int fd, const req_t *r) {
     char extra[300];
     snprintf(extra, sizeof extra, "Content-Disposition: attachment; filename=\"%s\"\r\n", name ? name + 1 : p);
     head(fd, 200, "application/octet-stream", (long)st.st_size, extra);
-    char *buf = malloc(16384);
+    char *buf = big_buf(16384);
     size_t n;
     while (buf && (n = fread(buf, 1, 16384, f)) > 0) if (!send_all(fd, buf, n)) break;
     free(buf);
@@ -271,7 +278,7 @@ static void api_put_file(int fd, const req_t *r, const char *lead, size_t lead_n
     long left = r->clen;
     bool ok = true;
     if (lead_n) { size_t n = lead_n > (size_t)left ? (size_t)left : lead_n; ok = fwrite(lead, 1, n, f) == n; left -= (long)n; }
-    char *buf = malloc(16384);
+    char *buf = big_buf(16384);
     struct timeval tv = {20, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     while (ok && left > 0 && buf) {
@@ -336,7 +343,7 @@ static void api_install(int fd, const req_t *r) {
     if ((size_t)st.st_size > dst->size) { fclose(f); say(fd, 400, "the file is bigger than the slot"); return; }
     esp_ota_handle_t h;
     if (esp_ota_begin(dst, (size_t)st.st_size, &h) != ESP_OK) { fclose(f); say(fd, 500, "could not start the install"); return; }
-    uint8_t *buf = malloc(4096);
+    uint8_t *buf = big_buf(4096);
     size_t n;
     bool ok = buf != NULL;
     while (ok && (n = fread(buf, 1, 4096, f)) > 0) ok = esp_ota_write(h, buf, n) == ESP_OK;
@@ -540,7 +547,7 @@ static void api_hearts(int fd, const req_t *r) {
     if (!strcmp(r->path, "/hearts")) { head(fd, 200, "text/html; charset=utf-8", (long)strlen(HEARTS_PAGE), ""); send_all(fd, HEARTS_PAGE, strlen(HEARTS_PAGE)); return; }
     if (!strcmp(r->path, "/hearts/list")) {
         int n = share_scan();
-        char *out = malloc((size_t)n * 200 + 8);
+        char *out = big_buf((size_t)n * 200 + 8);
         if (!out) { say(fd, 500, "no memory"); return; }
         size_t o = 0;
         out[o++] = '[';
@@ -596,7 +603,7 @@ static void api_vault_put(int fd, const req_t *r, const char *lead, size_t lead_
     long left = r->clen;
     bool ok = true;
     if (lead_n) { size_t n = lead_n > (size_t)left ? (size_t)left : lead_n; ok = vault_put_write(v, lead, n); left -= (long)n; }
-    char *buf = malloc(16384);
+    char *buf = big_buf(16384);
     struct timeval tv = {20, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     while (ok && left > 0 && buf) {
@@ -701,7 +708,7 @@ static void supervisor(void *arg) {
                     else {
                         conns++;
                         if (secure) tls_conns++;
-                        if (xTaskCreate(conn_task, "webconn", secure ? 16384 : 14336, (void *)(intptr_t)(c | (secure ? 0x10000 : 0)), 4, NULL) != pdPASS) { conns--; if (secure) tls_conns--; close(c); }
+                        if (xTaskCreate(conn_task, "webconn", secure ? 16384 : 10240, (void *)(intptr_t)(c | (secure ? 0x10000 : 0)), 4, NULL) != pdPASS) { conns--; if (secure) tls_conns--; close(c); }
                     }
                 }
             }
