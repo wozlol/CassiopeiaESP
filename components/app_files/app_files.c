@@ -573,8 +573,9 @@ static void draw_screen(void) {
         else if (x->size >= 1024 * 1024) snprintf(b, sizeof b, "%.200s  (%.1f MB)", x->name, x->size / 1048576.0);
         else snprintf(b, sizeof b, "%.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
         put(1 + i, ICON_COLS, b, 0);
-        app_icon_put(scr, cols, rows, 1 + i, 1, ic, 0);
-        if (btop + i == bsel && state != ST_POPUP) rowattr(1 + i, ATTR_REVERSE);
+        bool picked = btop + i == bsel && state != ST_POPUP;
+        if (picked) rowattr(1 + i, ATTR_REVERSE);
+        app_icon_put(scr, cols, rows, 1 + i, 1, ic, picked ? ATTR_REVERSE : 0);
     }
     if (state == ST_POPUP) popup_draw(scr, cols, rows, last_foot_n, &pop);
     footer(hint);

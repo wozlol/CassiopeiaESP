@@ -1065,8 +1065,8 @@ static void draw_browse(void) {
         else snprintf(b, sizeof b, "%.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
         int off = top + i == bsel ? marquee_off(list_gen * 4096 + bsel, (int)strlen(b), TC - ICON_COLS) : 0;
         put(1 + i, ICON_COLS, b + off, 0);
-        app_icon_put(scr, cols, rows, 1 + i, 1, ic, 0);
         if (top + i == bsel) rowattr(1 + i, ATTR_REVERSE);
+        app_icon_put(scr, cols, rows, 1 + i, 1, ic, top + i == bsel ? ATTR_REVERSE : 0);
     }
     footer(hint);
 }
