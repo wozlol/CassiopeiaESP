@@ -50,7 +50,7 @@
 
 typedef enum { UI_OFF, UI_MENU, UI_CLIP, UI_CLIP_NEW, UI_GRAB, UI_STATUS, UI_WIFI, UI_INPUT, UI_PC, UI_FIND, UI_SESS, UI_BUSY, UI_MSG, UI_CONFIRM, UI_SEC, UI_SEC_CAPTURE, UI_LOCK, UI_CLIP_EDIT, UI_BATT, UI_HIST, UI_DROP, UI_THEMED, UI_THEME_LOAD, UI_TS, UI_SYNC, UI_WEB } ui_state_t;
 enum { M_SESS, M_CLIP, M_LIBRARY, M_FILES, M_SHARE, M_WIFI, M_PC, M_THEME, M_THEMED, M_TS, M_FONT, M_BRIGHT, M_BG, M_CAPSKEY, M_WEB, M_BATT, M_SEC, M_STATUS, M_LOADER, M_COUNT };
-typedef enum { IN_WIFI_PASS, IN_PC_HOST, IN_SESS_NAME, IN_PIN_NEW, IN_PIN_CONFIRM, IN_PC_AWAY, IN_THEME_NAME, IN_TS_KEY } input_kind_t;
+typedef enum { IN_WIFI_NAME, IN_WIFI_PASS, IN_PC_HOST, IN_SESS_NAME, IN_PIN_NEW, IN_PIN_CONFIRM, IN_PC_AWAY, IN_THEME_NAME, IN_TS_KEY } input_kind_t;
 typedef enum { BUSY_WIFI, BUSY_FIND, BUSY_LIST, BUSY_PAIR, BUSY_ATTACH, BUSY_KILL, BUSY_HIST, BUSY_DROPLIST, BUSY_DROPGET, BUSY_SYNC } busy_t;
 
 static const char *TAG = "ui";
@@ -69,7 +69,7 @@ static int menu_sel, clip_sel, grab_row;
 static char input[CLIP_MAX_LEN + 1];
 static int input_len;
 // networking screens
-static net_ap_t aps[16];
+static net_ap_t aps[32];
 static int nap, wifi_sel, sess_sel, nsl;
 static char wifi_target[33], busy_msg[100], msg_text[360], in_prompt[80];
 static input_kind_t in_kind;
@@ -497,19 +497,28 @@ static void draw_input(void) {
     footer(hint);
 }
 
-static void ap_item(int i, char *out, size_t cap) { snprintf(out, cap, " %.32s%s", aps[i].ssid, aps[i].open ? "  (open)" : ""); }
+static void ap_item(int i, char *out, size_t cap) {   // a phone's default name has a curly apostrophe, drawn here as a plain one
+    char nm[40];
+    size_t o = 0;
+    for (const char *p = aps[i].ssid; *p && o < sizeof nm - 1; p++) {
+        if ((unsigned char)p[0] == 0xE2 && (unsigned char)p[1] == 0x80 && ((unsigned char)p[2] == 0x99 || (unsigned char)p[2] == 0x98)) { nm[o++] = '\''; p += 2; }
+        else nm[o++] = *p;
+    }
+    nm[o] = 0;
+    snprintf(out, cap, " %.32s%s", nm, aps[i].open ? "  (open)" : "");
+}
 
 static void draw_wifi(void) {
     ov_clear();
     char b[140];
-    const char *hint = " Enter pick   r look again   f forget   Esc back";
+    const char *hint = " Enter pick   o type the name   r look again   f forget   Esc back";
     int r0 = header("Wi-Fi"), end = orows - foot_h(hint);
     if (net_state() == NET_CONNECTED) snprintf(b, sizeof b, " Connected to %s", net_ssid());
     else if (net_has_saved() || net_state() != NET_IDLE) snprintf(b, sizeof b, " %s: %s", net_ssid(), net_state_text());
     else snprintf(b, sizeof b, " Pick your Wi-Fi network");
     int r = ov_text(r0, 0, b, end) + 1;
     if (scanning) { ov_text(r, 1, "Looking for networks ...", end); footer(" Please wait"); return; }
-    if (nap == 0) ov_text(r, 1, "No networks found, press r to look again.", end);
+    if (nap == 0) ov_text(r, 1, "No networks found. Press r to look again, or o to type the name. A phone hotspot may only show while its Personal Hotspot screen is open.", end);
     else draw_list(r, end, nap, wifi_sel, ap_item);
     footer(hint);
 }
@@ -517,7 +526,7 @@ static void draw_wifi(void) {
 static void wifi_scan(void) {
     scanning = true;
     redraw();
-    nap = net_scan(aps, 16);
+    nap = net_scan(aps, 32);
     wifi_sel = 0;
     scanning = false;
 }
@@ -1262,6 +1271,10 @@ void ui_tick(void) {
 static void ed_set_name(const char *name);
 static void input_done(void) {
     switch (in_kind) {
+        case IN_WIFI_NAME:
+            snprintf(wifi_target, sizeof wifi_target, "%.32s", input);
+            input_start(IN_WIFI_PASS, "Password, empty if there is none", "", true, UI_WIFI);
+            break;
         case IN_WIFI_PASS:
             net_connect(wifi_target, input, true);
             state = UI_WIFI;
@@ -1333,6 +1346,7 @@ static void key_wifi(uint16_t code) {
         else { char pr[80]; snprintf(pr, sizeof pr, "Password for %.40s", wifi_target); input_start(IN_WIFI_PASS, pr, "", true, UI_WIFI); }
     }
     else if (c == 'r') wifi_scan();
+    else if (c == 'o') input_start(IN_WIFI_NAME, "Network name", "", false, UI_WIFI);   // for one the scan does not list
     else if (c == 'f') net_forget();
     else if (code == HID_ESC) { after_wifi = false; state = UI_MENU; }
     redraw();

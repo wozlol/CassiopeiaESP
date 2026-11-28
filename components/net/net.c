@@ -126,25 +126,53 @@ void net_unlock(void) {
     memset(p, 0, sizeof p);
 }
 
+// One pass over the channels. Passive listens for the beacons of the networks and is the one a phone hotspot that answers slowly is found by.
+static int scan_pass(bool passive, wifi_ap_record_t *recs, int cap) {
+    wifi_scan_config_t sc = {.show_hidden = false, .scan_type = passive ? WIFI_SCAN_TYPE_PASSIVE : WIFI_SCAN_TYPE_ACTIVE};
+    if (passive) sc.scan_time.passive = 400;
+    else { sc.scan_time.active.min = 100; sc.scan_time.active.max = 300; }
+    if (esp_wifi_scan_start(&sc, true) != ESP_OK) return 0;
+    uint16_t n = (uint16_t)cap;
+    if (esp_wifi_scan_get_ap_records(&n, recs) != ESP_OK) return 0;
+    return n;
+}
 int net_scan(net_ap_t *out, int max) {
     start_stack();
-    wifi_scan_config_t sc = {.show_hidden = false};
-    if (esp_wifi_scan_start(&sc, true) != ESP_OK) return 0;
-    uint16_t n = 24;
-    wifi_ap_record_t recs[24];
-    esp_wifi_scan_get_ap_records(&n, recs);
-    int count = 0;
-    for (int i = 0; i < n && count < max; i++) {
-        if (!recs[i].ssid[0]) continue;
-        bool dup = false;
-        for (int j = 0; j < count; j++) if (strcmp(out[j].ssid, (char *)recs[i].ssid) == 0) dup = true;
-        if (dup) continue;
-        snprintf(out[count].ssid, sizeof out[count].ssid, "%s", (char *)recs[i].ssid);
-        out[count].rssi = recs[i].rssi;
-        out[count].open = recs[i].authmode == WIFI_AUTH_OPEN;
-        count++;
+    bool resume = false;
+    if (state == NET_CONNECTING || state == NET_FAILED) {   // a connect that is still trying runs its own scans and breaks this one: stop it first
+        resume = wanted;
+        wanted = false;
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(200));
     }
-    return count;   // records come back strongest first
+    enum { CAP = 50 };
+    wifi_ap_record_t *recs = malloc(sizeof *recs * CAP);
+    if (!recs) return 0;
+    int count = 0;
+    for (int pass = 0; pass < 2; pass++) {   // listening and asking, a network is kept once, with the stronger signal
+        int n = scan_pass(pass == 0, recs, CAP);
+        for (int i = 0; i < n; i++) {
+            if (!recs[i].ssid[0]) continue;
+            int at = -1;
+            for (int j = 0; j < count; j++) if (strcmp(out[j].ssid, (char *)recs[i].ssid) == 0) at = j;
+            if (at >= 0) { if (recs[i].rssi > out[at].rssi) out[at].rssi = recs[i].rssi; continue; }
+            if (count >= max) continue;
+            snprintf(out[count].ssid, sizeof out[count].ssid, "%s", (char *)recs[i].ssid);
+            out[count].rssi = recs[i].rssi;
+            out[count].open = recs[i].authmode == WIFI_AUTH_OPEN;
+            count++;
+        }
+    }
+    free(recs);
+    for (int i = 1; i < count; i++) {   // strongest first
+        net_ap_t t = out[i];
+        int j = i - 1;
+        while (j >= 0 && out[j].rssi < t.rssi) { out[j + 1] = out[j]; j--; }
+        out[j + 1] = t;
+    }
+    ESP_LOGI(TAG, "scan found %d networks", count);
+    if (resume) { wanted = true; retries = 0; state = NET_CONNECTING; esp_wifi_connect(); }
+    return count;
 }
 
 void net_connect(const char *s, const char *pass, bool save) {
@@ -158,6 +186,8 @@ void net_connect(const char *s, const char *pass, bool save) {
     snprintf((char *)wc.sta.ssid, sizeof wc.sta.ssid, "%s", s);
     snprintf((char *)wc.sta.password, sizeof wc.sta.password, "%s", pass);
     wc.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;   // look at every channel and take the strongest one with this name, a phone hotspot is easy to miss otherwise
+    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     esp_wifi_disconnect();
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     esp_wifi_connect();
