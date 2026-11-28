@@ -316,7 +316,7 @@ typedef struct { uint32_t magic, key, ckn; uint16_t w, h, ovw, ovh, cks; } qhdr_
 static int quick_mode(void) { int m = settings_get("quickcopy", 1); return m < 0 ? 0 : m > 2 ? 2 : m; }   // 0 none, 1 an eighth, 2 an eighth and a quarter
 static bool quick_on(void) { return quick_mode() != 0; }
 // The usual guard against filling a card: the free space is looked at once in a while, not at every write, the amount written since is counted off,
-// and the copies stop when less than a gigabyte (a tenth of a small card) is left, so the camera always has room. A write that fails stops them for a minute.
+// and the copies stop when less than ten megabytes are left. A write that fails stops them for a minute.
 static int64_t room_checked_us, room_blocked_until;
 static int64_t room_left = -1;
 static bool cache_room(size_t need) {
@@ -326,7 +326,7 @@ static bool cache_room(size_t need) {
         uint64_t total = 0, free_b = 0;
         room_checked_us = now;
         if (esp_vfs_fat_info("/sdcard", &total, &free_b) != ESP_OK) { room_blocked_until = now + 60000000LL; return false; }
-        uint64_t reserve = total > 10ULL * 1024 * 1024 * 1024 ? 1024ULL * 1024 * 1024 : total / 10;
+        uint64_t reserve = 10ULL * 1024 * 1024;   // ten megabytes are always left alone
         room_left = free_b > reserve ? (int64_t)(free_b - reserve) : 0;
     }
     if (room_left < (int64_t)need) return false;
