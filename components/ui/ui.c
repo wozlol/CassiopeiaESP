@@ -2391,6 +2391,7 @@ void ui_menu_modal(QueueHandle_t kq, QueueHandle_t tq) {
     shift = ctrl = alt = gui = gui_tap = false;
     menu_sel = 0;
     state = UI_OFF;
+    display_raw(false);   // thumbnails and pictures are drawn in raw mode, the menu is text
     open_ui(UI_MENU);
     redraw();
     int64_t last_tick = 0;
