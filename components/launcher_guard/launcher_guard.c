@@ -38,83 +38,20 @@ void launcher_guard_go_loader(void) {
     esp_restart();
 }
 
-// ---- The trip back to the loader. The moment GUI and Esc are both down the screen fills with stars in the theme colours: mostly dots, some
-// bigger stars and the odd planet. They all drift one way, picked at random each time, and fade a little at every step. It is a few quick
-// frames, then the loader starts. Letting go before the end puts everything back.
-#define STEPS 8
-#define STEP_US 100000LL
-#define HOLD_US (STEPS * STEP_US)
-static uint16_t hue565(int h, int v) {   // h 0 to 359, v 0 to 255, full colour, used for the back light
-    h %= 360;
-    int region = h / 60, f = (h % 60) * 255 / 60;
-    int p = 0, q = v * (255 - f) / 255, t = v * f / 255, r, g, b;
-    switch (region) { case 0: r = v; g = t; b = p; break; case 1: r = q; g = v; b = p; break; case 2: r = p; g = v; b = t; break;
-                      case 3: r = p; g = q; b = v; break; case 4: r = t; g = p; b = v; break; default: r = v; g = p; b = q; break; }
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-}
-static uint16_t mix565(uint16_t bg, uint16_t fg, int k) {   // k 0 is the background colour, 255 is the text colour
-    int r = (((bg >> 11) & 31) * (255 - k) + ((fg >> 11) & 31) * k) / 255;
-    int g = (((bg >> 5) & 63) * (255 - k) + ((fg >> 5) & 63) * k) / 255;
-    int b = ((bg & 31) * (255 - k) + (fg & 31) * k) / 255;
-    return (uint16_t)((r << 11) | (g << 5) | b);
-}
-typedef struct { int x, y, speed; char ch; } star_t;
-static char star_glyph(int *speed) {
-    static const char dots[] = ".......,'`", mid[] = ":;-+", big[] = "*+ox", planet[] = "O@0";
-    uint32_t r = esp_random() % 100;
-    if (r < 66) { *speed = 1; return dots[esp_random() % (sizeof dots - 1)]; }
-    if (r < 86) { *speed = 1; return mid[esp_random() % (sizeof mid - 1)]; }
-    if (r < 96) { *speed = 2; return big[esp_random() % (sizeof big - 1)]; }
-    *speed = 3; return planet[esp_random() % (sizeof planet - 1)];   // the closer ones move faster
-}
-// Runs while GUI and Esc are down. Returns when they are let go. After the last step it does not return, it restarts into the loader.
-static void fx_run(void) {
-    int cols = 0, rows = 0;
-    display_get_grid(&cols, &rows);
-    if (cols < 10 || rows < 6) { launcher_guard_go_loader(); return; }
-    const terminal_cell_t *prev = NULL; int pc = 0, pr = 0;
-    display_get_text_buffer(&prev, &pc, &pr);
-    bool was_raw = display_is_raw();
-    terminal_cell_t *fx = heap_caps_calloc((size_t)cols * rows, sizeof *fx, MALLOC_CAP_8BIT);
-    int nstars = cols * rows / 12;
-    star_t *st = heap_caps_calloc((size_t)nstars, sizeof *st, MALLOC_CAP_8BIT);
-    if (!fx || !st) { free(fx); free(st); launcher_guard_go_loader(); return; }
-    const display_theme_t *th = display_theme();
-    static const int DX[8] = {1, -1, 0, 0, 1, 1, -1, -1}, DY[8] = {0, 0, 1, -1, 1, -1, 1, -1};
-    int d = (int)(esp_random() % 8), dx = DX[d], dy = DY[d];   // one direction for every star, picked now
-    for (int i = 0; i < nstars; i++) {
-        st[i].x = (int)(esp_random() % (uint32_t)cols);
-        st[i].y = (int)(esp_random() % (uint32_t)rows);
-        st[i].ch = star_glyph(&st[i].speed);
+// GUI and Esc together go back to the loader at once. A tiny hourglass shows in the lower left first, in case the jump takes a moment.
+static void hourglass_then_loader(void) {
+    static const uint8_t HG[9] = {0x7F, 0x41, 0x22, 0x14, 0x08, 0x14, 0x2A, 0x5D, 0x7F};
+    enum { SC = 2, PAD = 4, W = 7 * SC + 2 * PAD, H = 9 * SC + 2 * PAD };
+    uint16_t *px = heap_caps_calloc((size_t)W * H, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (px) {
+        for (int r = 0; r < 9; r++) for (int c = 0; c < 7; c++) if (HG[r] & (0x40 >> c))
+            for (int dy = 0; dy < SC; dy++) for (int dx = 0; dx < SC; dx++) px[(PAD + r * SC + dy) * W + PAD + c * SC + dx] = 0xFFFF;
+        display_raw(true);
+        display_draw_pixels(6, 320 - H - 6, W, H, px);
+        free(px);
     }
-    if (was_raw) display_raw(false);
-    display_set_text_buffer(fx, cols, rows);
-    display_set_cursor(0, 0, CURSOR_NONE);
-    int64_t t0 = esp_timer_get_time();
-    int drawn = -1;
-    for (;;) {
-        int64_t el = esp_timer_get_time() - t0;
-        if (!(a11_keys_down(A11_HID_LEFT_GUI) && a11_keys_down(A11_HID_ESCAPE))) break;
-        int step = (int)(el / STEP_US);
-        if (step >= STEPS) { ESP_LOGW(TAG, "GUI and Esc held, back to the loader"); launcher_guard_go_loader(); return; }
-        if (step != drawn) {   // the first frame goes up at once, then one every step
-            for (int i = 0; i < cols * rows; i++) fx[i] = (terminal_cell_t){' ', DISPLAY_DEFAULT_FG, DISPLAY_DEFAULT_BG, 0};
-            int k = 255 * (STEPS - step) / STEPS;   // each step is a little dimmer
-            uint16_t col = mix565(th->bg, th->fg, k);
-            for (int i = 0; i < nstars; i++) {
-                int x = ((st[i].x + dx * st[i].speed * step) % cols + cols) % cols;
-                int y = ((st[i].y + dy * st[i].speed * step) % rows + rows) % rows;
-                fx[y * cols + x] = (terminal_cell_t){(uint16_t)(unsigned char)st[i].ch, col, DISPLAY_DEFAULT_BG, 0};
-            }
-            drawn = step;
-            uint16_t lc = hue565(step * 45, 255);
-            status_led_override(true, (uint8_t)(((lc >> 11) & 31) << 3), (uint8_t)(((lc >> 5) & 63) << 2), (uint8_t)((lc & 31) << 3));
-        }
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
-    status_led_override(false, 0, 0, 0);   // let go in time, everything goes back
-    if (prev) display_set_text_buffer(prev, pc, pr);
-    free(fx); free(st);
+    ESP_LOGW(TAG, "GUI and Esc, back to the loader");
+    launcher_guard_go_loader();
 }
 
 static void guard_task(void *arg) {
@@ -141,7 +78,7 @@ static void guard_task(void *arg) {
             // Ctrl held with On: the Library with the camera folder, from any program that has not done it itself
             if (n >= 0 && m == MOD_CTRL && secret != MOD_CTRL && !running_is("library")) { ESP_LOGW(TAG, "Ctrl held with On, the camera folder"); app_camera_request(); }
         }
-        if (a11_keys_down(A11_HID_LEFT_GUI) && a11_keys_down(A11_HID_ESCAPE)) fx_run();
+        if (a11_keys_down(A11_HID_LEFT_GUI) && a11_keys_down(A11_HID_ESCAPE)) hourglass_then_loader();
     }
 }
 
