@@ -1,6 +1,8 @@
 #include "brand.h"
 #include "mdns.h"
+#include "esp_tls.h"
 #include "share.h"
+#include "share_cert.h"
 #include "vault.h"
 #include "webadmin.h"
 #include <ctype.h>
@@ -34,7 +36,7 @@ extern const char page_end[] asm("_binary_page_html_end");
 
 static bool enabled = true, lan = false;
 static char code[8], token[33];
-static int listen_fd = -1;
+static int listen_fd = -1, tls_fd = -1;   // tls_fd: port 443, only while Share hearts is on
 static uint32_t listen_addr;   // network order, 0 means every address
 static volatile int conns;
 static int fails;
@@ -67,10 +69,37 @@ int webadmin_addresses(char out[4][48]) {
 // ---- small http helpers
 typedef struct { char method[8], path[300], query[400], cookie[100], host[80]; long clen; bool a11; } req_t;
 
+// ---- A connection is either plain or wrapped in TLS. The Share hearts page is only served wrapped, because a phone only offers its share sheet for
+// saving to Photos on a secure page.
+#define TLS_MAX 64
+static esp_tls_t *tls_of[TLS_MAX];
+static int w_send(int fd, const void *d, size_t n, int flags) {
+    if (fd >= 0 && fd < TLS_MAX && tls_of[fd]) {
+        for (int tries = 0; tries < 50; tries++) {
+            int r = esp_tls_conn_write(tls_of[fd], d, n);
+            if (r != ESP_TLS_ERR_SSL_WANT_READ && r != ESP_TLS_ERR_SSL_WANT_WRITE) return r;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        return -1;
+    }
+    return send(fd, d, n, flags);
+}
+static int w_recv(int fd, void *d, size_t n, int flags) {
+    if (fd >= 0 && fd < TLS_MAX && tls_of[fd]) {
+        int64_t t0 = esp_timer_get_time();
+        for (;;) {
+            int r = esp_tls_conn_read(tls_of[fd], d, n);
+            if (r != ESP_TLS_ERR_SSL_WANT_READ && r != ESP_TLS_ERR_SSL_WANT_WRITE) return r;
+            if (esp_timer_get_time() - t0 > 30000000LL) return -1;   // nothing came for half a minute
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    return recv(fd, d, n, flags);
+}
 static bool send_all(int fd, const void *d, size_t n) {
     const char *p = d;
     while (n) {
-        int k = send(fd, p, n, 0);
+        int k = w_send(fd, p, n, 0);
         if (k <= 0) return false;
         p += k; n -= (size_t)k;
     }
@@ -246,7 +275,7 @@ static void api_put_file(int fd, const req_t *r, const char *lead, size_t lead_n
     struct timeval tv = {20, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     while (ok && left > 0 && buf) {
-        int k = recv(fd, buf, left > 16384 ? 16384 : (int)left, 0);
+        int k = w_recv(fd, buf, left > 16384 ? 16384 : (int)left, 0);
         if (k <= 0) { ok = false; break; }
         ok = fwrite(buf, 1, (size_t)k, f) == (size_t)k;
         left -= k;
@@ -340,7 +369,7 @@ static void api_clips(int fd, const req_t *r, const char *lead, size_t lead_n) {
         memcpy(body, lead, take);
         bl = take;
         while (bl < (size_t)r->clen) {
-            int k = recv(fd, body + bl, (size_t)r->clen - bl, 0);
+            int k = w_recv(fd, body + bl, (size_t)r->clen - bl, 0);
             if (k <= 0) { say(fd, 400, "the text did not arrive"); return; }
             bl += (size_t)k;
         }
@@ -418,7 +447,7 @@ static void handle(int fd) {
     for (;;) {   // read until the end of the headers, then keep whatever of the body came with them
         hend = strstr(buf, "\r\n\r\n");
         if (hend || len >= 3100) break;
-        int k = recv(fd, buf + len, 3100 - len, 0);
+        int k = w_recv(fd, buf + len, 3100 - len, 0);
         if (k <= 0) { free(buf); return; }
         len += k;
         buf[len] = 0;
@@ -488,13 +517,23 @@ static void handle(int fd) {
 // ---- the page for a phone, only while Share hearts is on the screen of the handheld
 static const char HEARTS_PAGE[] =
 "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Hearts</title>\n"
-"<style>body{font:17px system-ui,sans-serif;margin:14px;line-height:1.4}select{font:inherit;padding:8px 12px}img{width:100%;border-radius:8px;display:block;background:#ddd;min-height:120px}.p{margin:18px 0}.n{color:#666;font-size:14px;word-break:break-all}</style>\n"
-"<h2>Hearted pictures</h2><div>Size <select id=sz><option value=quarter>Quarter</option><option value=half>Half</option><option value=full>Full, as taken</option></select></div>\n"
-"<p><a id=zip href=\"#\" style=\"display:inline-block;padding:12px 16px;background:#06c;color:#fff;border-radius:8px;text-decoration:none\">Save all as hearts.zip</a><br><small>Then in Files tap hearts.zip, open the folder, Select, Select All, Share, Save Images.</small></p><p id=st>Looking...</p><p><b>To put one in Photos:</b> touch and hold the picture, then choose Add to Photos (on Android, Download image).</p><div id=ls></div>\n"
-"<script>var L=[],sz=document.getElementById('sz'),st=document.getElementById('st'),ls=document.getElementById('ls');\n"
+"<style>body{font:18px system-ui,sans-serif;margin:16px;line-height:1.4}button{font:inherit;font-weight:600;padding:18px;border:0;border-radius:12px;background:#06c;color:#fff;width:100%;margin:12px 0}button:disabled{background:#999}select{font:inherit;padding:8px}a{display:block;padding:6px 0;word-break:break-all}</style>\n"
+"<h2>Hearted pictures</h2><div>Size <select id=sz><option value=full>Full, as taken</option><option value=half>Half</option><option value=quarter>Quarter</option></select></div>\n"
+"<button id=go disabled>Getting ready...</button><p id=st></p><div id=ls></div>\n"
+"<script>var L=[],P={},B=0,N=10,sz=document.getElementById('sz'),go=document.getElementById('go'),st=document.getElementById('st'),ls=document.getElementById('ls');\n"
 "function u(p){return '/hearts/get?s='+sz.value+'&p='+encodeURIComponent(p)}\n"
-"function show(){ls.innerHTML=L.map(function(p,i){return '<div class=p><div class=n>'+(i+1)+' of '+L.length+'  '+p+'</div><img loading=lazy src=\"'+u(p)+'\"></div>'}).join('');st.textContent=L.length+' pictures. The first ones load as you scroll.';document.getElementById('zip').href='/hearts/zip?s='+sz.value}\n"
-"fetch('/hearts/list').then(function(r){return r.json()}).then(function(j){L=j;show()});sz.onchange=show;</script>\n";
+"async function one(p){for(var t=0;t<4;t++){try{var r=await fetch(u(p));if(r.ok)return new File([await r.blob()],p.split('/').pop(),{type:'image/jpeg'})}catch(e){}await new Promise(function(k){setTimeout(k,1500)})}throw new Error('x')}\n"
+"async function batch(k){var out=[];for(var i=k*N;i<Math.min(L.length,k*N+N);i++){st.textContent='Getting '+(i+1)+' of '+L.length;out.push(await one(L[i]))}return out}\n"
+"function label(){var a=B*N+1,b=Math.min(L.length,B*N+N);return a>L.length?'All saved':'Save '+a+' to '+b+' to Photos'}\n"
+"function prep(){go.disabled=true;go.textContent='Getting ready...';if(B*N>=L.length){go.textContent='All saved';st.textContent='';return}if(!P[B])P[B]=batch(B);P[B].then(function(){go.textContent=label();go.disabled=false;st.textContent=L.length+' pictures'}).catch(function(){st.textContent='A picture would not load. Reload the page.'})}\n"
+"function reset(){P={};B=0;prep()}\n"
+"go.onclick=async function(){var files=await P[B];var k=B+1;if(k*N<L.length&&!P[k])P[k]=batch(k);\n"
+" try{await navigator.share({files:files})}catch(e){if(e.name!='AbortError')st.textContent='Could not share: '+e.name;return}\n"
+" delete P[B];B++;prep()};\n"
+"fetch('/hearts/list').then(function(r){return r.json()}).then(function(j){L=j;\n"
+" var can=navigator.canShare&&navigator.canShare({files:[new File(['x'],'a.jpg',{type:'image/jpeg'})]});\n"
+" if(!can){go.style.display='none';st.textContent='This browser cannot share pictures from this page. Tap one below to open it, then save it.';ls.innerHTML=L.map(function(p){return '<a href=\\\"'+u(p)+'\\\">'+p+'</a>'}).join('');return}\n"
+" prep()});sz.onchange=reset;</script>\n";
 static int share_sink(void *ctx, const uint8_t *d, size_t n) { return send_all(*(int *)ctx, d, n) ? 0 : 1; }
 static void api_hearts(int fd, const req_t *r) {
     if (!share_active()) { say(fd, 404, "not found"); return; }
@@ -561,7 +600,7 @@ static void api_vault_put(int fd, const req_t *r, const char *lead, size_t lead_
     struct timeval tv = {20, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     while (ok && left > 0 && buf) {
-        int k = recv(fd, buf, left > 16384 ? 16384 : (int)left, 0);
+        int k = w_recv(fd, buf, left > 16384 ? 16384 : (int)left, 0);
         if (k <= 0) { ok = false; break; }
         ok = vault_put_write(v, buf, (size_t)k);
         left -= k;
@@ -570,11 +609,30 @@ static void api_vault_put(int fd, const req_t *r, const char *lead, size_t lead_
     ok = vault_put_end(v, ok && left == 0);
     say(fd, ok ? 200 : 500, ok ? "ok" : "it did not finish and nothing was kept");
 }
+static volatile int tls_conns;
 static void conn_task(void *arg) {
-    int fd = (int)(intptr_t)arg;
+    int tag = (int)(intptr_t)arg, fd = tag & 0xFFFF;
+    bool secure = (tag & 0x10000) != 0;
     net_boost(true);   // power saving holds packets back, a transfer runs several times faster without it
-    handle(fd);
+    esp_tls_t *t = NULL;
+    bool ok = true;
+    if (secure) {
+        t = esp_tls_init();
+        esp_tls_cfg_server_t cfg = {.servercert_buf = (const unsigned char *)SHARE_CERT_PEM, .servercert_bytes = sizeof SHARE_CERT_PEM,
+                                    .serverkey_buf = (const unsigned char *)SHARE_KEY_PEM, .serverkey_bytes = sizeof SHARE_KEY_PEM};
+        struct timeval tv = {15, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        ok = t && esp_tls_server_session_create(&cfg, fd, t) == 0;
+        if (ok && fd < TLS_MAX) tls_of[fd] = t; else ok = false;
+        if (!ok) ESP_LOGW(TAG, "the secure connection did not start");
+    }
+    if (ok) handle(fd);
     net_boost(false);
+    if (secure) {
+        if (fd < TLS_MAX) tls_of[fd] = NULL;
+        if (t) esp_tls_server_session_delete(t);   // does not close the socket
+        tls_conns--;
+    }
     shutdown(fd, SHUT_RDWR);
     close(fd);
     conns--;
@@ -607,6 +665,15 @@ static void supervisor(void *arg) {
         else if (lan && wifi) { want = true; want_addr = 0; }
         else if (ts) { want = true; want_addr = inet_addr(ip); }
         else state_text = lan ? "Waiting for Wi-Fi" : "Waiting for Tailscale";
+        if (tls_fd >= 0 && !share_mode) { close(tls_fd); tls_fd = -1; }
+        if (share_mode && tls_fd < 0) {
+            int s = socket(AF_INET, SOCK_STREAM, 0);
+            int one = 1;
+            setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+            struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(443), .sin_addr.s_addr = 0};
+            if (s >= 0 && bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 4) == 0) tls_fd = s;
+            else { if (s >= 0) close(s); ESP_LOGW(TAG, "the secure port could not open, errno %d", errno); }
+        }
         if (listen_fd >= 0 && (!want || want_addr != listen_addr)) close_listener();
         if (want && listen_fd < 0) {
             int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -623,12 +690,19 @@ static void supervisor(void *arg) {
             fd_set rf;
             FD_ZERO(&rf);
             FD_SET(listen_fd, &rf);
+            int top = listen_fd;
+            if (tls_fd >= 0) { FD_SET(tls_fd, &rf); if (tls_fd > top) top = tls_fd; }
             struct timeval tv = {1, 0};
-            if (select(listen_fd + 1, &rf, NULL, NULL, &tv) > 0) {
-                int c = accept(listen_fd, NULL, NULL);
+            if (select(top + 1, &rf, NULL, NULL, &tv) > 0) {
+                bool secure = tls_fd >= 0 && FD_ISSET(tls_fd, &rf);
+                int c = accept(secure ? tls_fd : listen_fd, NULL, NULL);
                 if (c >= 0) {
-                    if (conns >= 4) { say(c, 429, "busy"); close(c); }
-                    else { conns++; if (xTaskCreate(conn_task, "webconn", 14336, (void *)(intptr_t)c, 4, NULL) != pdPASS) { conns--; close(c); } }
+                    if (conns >= 4 || (secure && tls_conns >= 3) || c >= TLS_MAX) { close(c); }
+                    else {
+                        conns++;
+                        if (secure) tls_conns++;
+                        if (xTaskCreate(conn_task, "webconn", secure ? 16384 : 14336, (void *)(intptr_t)(c | (secure ? 0x10000 : 0)), 4, NULL) != pdPASS) { conns--; if (secure) tls_conns--; close(c); }
+                    }
                 }
             }
         } else vTaskDelay(pdMS_TO_TICKS(1000));

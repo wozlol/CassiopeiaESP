@@ -98,19 +98,19 @@ static int share_screen(void) {
         esp_task_wdt_reset();
         if (own && !started) {
             started = net_ap_start(BRAND_HOST, ssid, sizeof ssid, pass, sizeof pass);
-            snprintf(url, sizeof url, "http://192.168.4.1/hearts");
+            snprintf(url, sizeof url, "https://192.168.4.1/hearts");
             snprintf(join, sizeof join, "WIFI:T:WPA;S:%s;P:%s;;", ssid, pass);
             step = 0;
             last = 0;
         }
         if (own && step == 0 && net_ap_clients() > 0) { step = 1; last = 0; }   // a phone joined, on to the page
-        if (!own) snprintf(url, sizeof url, "http://%s/hearts", net_ip());
+        if (!own) snprintf(url, sizeof url, "https://%s/hearts", net_ip());
         if (last == 0) {   // the screen is drawn again only when something changed
             last = 1;
-            if (!own) share_draw("Share hearts", b, "Same Wi-Fi as the phone.", "Scan to open the page.", url, "Esc stops   w own Wi-Fi");
+            if (!own) share_draw("Share hearts", b, "Same Wi-Fi as the phone.", "If it warns: Show Details,", url, "visit website. Esc stops  w own Wi-Fi");
             else if (!started) share_draw("Share hearts", b, "The Wi-Fi could not start.", "", NULL, "Esc stops");
             else if (step == 0) { char l[40]; snprintf(l, sizeof l, "Name %s", ssid); share_draw("1 of 2  Join the Wi-Fi", b, l, "Scan, or Enter for 2.", join, "Enter next   Esc stops"); }
-            else share_draw("2 of 2  Open the page", b, "Scan to open it.", "", url, "Esc stops");
+            else share_draw("2 of 2  Open the page", b, "If it warns: tap Show", "Details, visit this website.", url, "Esc stops");
         }
         a11_event_t ev;
         if (xQueueReceive(key_q, &ev, pdMS_TO_TICKS(200)) != pdTRUE || !ev.down) continue;
