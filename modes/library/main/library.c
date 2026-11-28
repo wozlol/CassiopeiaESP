@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "a11_keys.h"
+#include "app_camera.h"
 #include "app_files.h"
 #include "app_media.h"
 #include "app_reader.h"
@@ -43,6 +44,10 @@ static const char *run_files(void) {
     return files_take_doc();
 }
 
+// The Camera Folder row of the reader list, and the start of Ctrl and On.
+static void camera_text(char *out, size_t cap) { char d[120]; app_camera_folder(d, sizeof d); snprintf(out, cap, "Camera Folder  %s", d); }
+static void camera_open(void) { char d[120], p[200]; app_camera_folder(d, sizeof d); snprintf(p, sizeof p, "%s%s", SDCARD_MOUNT, d); files_open_at(p, true); }
+
 // Off. The back light goes dark first, it keeps its last color through sleep otherwise. If deep sleep cannot be arranged, light sleep until On.
 static void sleep_now(void) {
     status_led_off(true);
@@ -77,6 +82,8 @@ void app_main(void) {
     g_q = q; g_tq = tq;
     files_set_sound_handler(play_sound);
     reader_set_files_handler(run_files);
+    reader_set_camera_row(camera_text, camera_open);
+    if (app_camera_wake() || app_camera_take_request()) reader_start_camera();   // Ctrl held with On, here or from another program
     status_led_start();   // the same battery glow as the other programs, and it goes dark with Off
     status_led_set_brightness(BRIGHT[bright_idx]);
     ESP_LOGI(TAG, "library ready");

@@ -132,6 +132,10 @@ static const uint8_t GLYPH[][7] = {   // 5 wide, 7 high, one bit per column, lef
     {0x04,0x04,0x04,0x04,0x04,0x04,0x04},  // |
     {0x08,0x04,0x02,0x01,0x02,0x04,0x08},  // >
     {0x01,0x01,0x02,0x04,0x08,0x10,0x10},  // /
+    {0x00,0x00,0x0E,0x10,0x0E,0x01,0x1E},  // s
+    {0x00,0x00,0x1A,0x15,0x15,0x15,0x15},  // m
+    {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},  // T
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x1F},  // _
 };
 static int glyph_of(char c) {
     static const char SET[] = "Loading.0123456789%";   // the order of GLYPH above, digits are 8 to 17
@@ -150,14 +154,17 @@ static int glyph_of(char c) {
     if (c == '|') return 20;
     if (c == '>') return 21;
     if (c == '/') return 22;
+    if (c == 's') return 23;
+    if (c == 'm') return 24;
+    if (c == 'T') return 25;
+    if (c == '_') return 26;
     return -1;
 }
 static int64_t label_t;
-static bool label_low;   // the label sits low on the screen over a picture, and in the middle for a first load
 static void label(const char *txt) {
     enum { SC = 3, GAP = 1, PAD = 8 };
-    int n = (int)strlen(txt);
-    int w = n * (5 + GAP) * SC + 2 * PAD, h = 7 * SC + 2 * PAD;
+    int n = (int)strlen(txt), cells = n < 12 ? 12 : n, lead = (cells - n) / 2;   // the box is never narrower than 12 letters, so a short note covers the edges of an earlier one
+    int w = cells * (5 + GAP) * SC + 2 * PAD, h = 7 * SC + 2 * PAD;
     uint16_t *px = heap_caps_malloc((size_t)w * h * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!px) return;
     for (int i = 0; i < w * h; i++) px[i] = 0;
@@ -167,10 +174,10 @@ static void label(const char *txt) {
         int g = glyph_of(txt[i]);
         if (g < 0) continue;
         for (int r = 0; r < 7; r++) for (int c = 0; c < 5; c++) if (GLYPH[g][r] & (0x10 >> c))
-            for (int dy = 0; dy < SC; dy++) for (int dx = 0; dx < SC; dx++) px[(PAD + r * SC + dy) * w + PAD + (i * (5 + GAP) + c) * SC + dx] = 0xFFFF;
+            for (int dy = 0; dy < SC; dy++) for (int dx = 0; dx < SC; dx++) px[(PAD + r * SC + dy) * w + PAD + ((lead + i) * (5 + GAP) + c) * SC + dx] = 0xFFFF;
     }
     display_raw(true);
-    display_draw_pixels((SW - w) / 2, label_low ? SH - h - 10 : (SH - h) / 2, w, h, px);
+    display_draw_pixels((SW - w) / 2, SH - h - 10, w, h, px);
     free(px);
     label_t = esp_timer_get_time();
 }
@@ -265,7 +272,7 @@ static bool pc_make_ov(pc_t *e) {   // the whole picture at one eighth. This pas
     if (!px) return false;
     int64_t t0 = esp_timer_get_time();
     if (!jf_region(e->jf, 8, 0, 0, rw, rh, px)) { free(px); return false; }
-    ESP_LOGI(TAG, "%s: whole picture at 1/8 and the index in %lld ms", e->path, (long long)((esp_timer_get_time() - t0) / 1000));
+    ESP_LOGI(TAG, "%s: whole picture at 1/8 and the index in %lld ms, %d ms of that reading the card", e->path, (long long)((esp_timer_get_time() - t0) / 1000), jf_io_ms(e->jf));
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
     e->ov = px; e->ovw = rw / 8; e->ovh = rh / 8;
     pc_trim();
@@ -308,7 +315,7 @@ static void preload_task(void *arg) {
             for (int i = 0; i < pre_n && gen == pre_gen; i++) {
                 char path[260];
                 xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
-                snprintf(path, sizeof path, "%s", pre_paths[i]);
+                snprintf(path, sizeof path, "%.259s", pre_paths[i]);
                 pc_t *e = pc_find(path);
                 bool mine = false;
                 if (!e) {
@@ -654,7 +661,7 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
             raster_t *r = &R[0];
             if (!r->px) {
                 if (!cur->ov) {
-                    label_low = is_open; label("Loading...");
+                    label("Loading...");
                     if (!pc_make_ov(cur)) { fail("That JPEG could not be decoded."); return NULL; }
                 }
                 r->px = cur->ov; r->w = cur->ovw; r->h = cur->ovh; r->den = 8; r->x0 = r->y0 = 0; r->shared = true;
@@ -689,7 +696,7 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
         int ww = ((x1 - x0) / dt) * dt, hh = ((y1 - y0) / dt) * dt;
         if (ww < dt || hh < dt) return NULL;
         free(r->px); r->px = NULL;
-        label_low = is_open; label("Loading...");
+        label("Loading...");
         r->px = heap_caps_malloc((size_t)(ww / dt) * (hh / dt) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!r->px) {   // memory is short: what was made ahead for other pictures goes, then it is tried once more
             pre_n = 0; pre_gen++;
@@ -724,7 +731,7 @@ static bool render(void) {
         int dt = den_ideal(z); if (dt < den_min) dt = den_min;
         bool over = kind != K_RAW && kind != K_GIF && den_over != den_min && dt >= den_over;
         raster_t *want = over ? &R[0] : &R[1];
-        if (kind != K_RAW && kind != K_GIF && kind != K_JFAST && !want->px) { label_low = is_open; label(kind == K_PNG ? "Loading 0%" : "Loading..."); }
+        if (kind != K_RAW && kind != K_GIF && kind != K_JFAST && !want->px) { label(kind == K_PNG ? "Loading 0%" : "Loading..."); }
     }
     float viewW = SW / z, viewH = SH / z;   // how much of the picture the screen shows, in picture pixels
     float cxF = cx * fw, cyF = cy * fh;
@@ -1035,7 +1042,6 @@ bool imgview_open(uint8_t *data, uint32_t len) {
     size_t freeb = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
     size_t budget = freeb > 1500000 ? freeb - 1500000 : 0;   // room is kept for the screen copy and the decoder
     if (budget > 6 * 1024 * 1024) budget = 6 * 1024 * 1024;
-    label_low = false;
     label("Loading...");
     if (len > 8 && !memcmp(data, "GIF8", 4)) {   // a GIF is played frame by frame
         int gw = 0, gh = 0, dl = 100;
@@ -1080,6 +1086,7 @@ bool imgview_open(uint8_t *data, uint32_t len) {
 }
 
 bool imgview_file(const char *path) {
+    label("Loading...");   // at once, before any of the slow work, so a key press always gets an answer
     struct stat st;
     if (stat(path, &st) != 0 || st.st_size <= 0) { fail("That file could not be found."); return false; }
     FILE *f = fopen(path, "rb");
@@ -1118,7 +1125,6 @@ bool imgview_file(const char *path) {
             size_t budget = freeb > 1500000 ? freeb - 1500000 : 0;
             if (budget > 6 * 1024 * 1024) budget = 6 * 1024 * 1024;
             ESP_LOGI(TAG, "JPEG %dx%d from the card, file %ld bytes, free block %u, budget %u", w, h, (long)st.st_size, (unsigned)freeb, (unsigned)budget);
-            label_low = false;
             label("Loading...");
             return finish_open(budget);
         }
@@ -1139,7 +1145,6 @@ iv_action_t imgview_key(uint16_t code) {
     bool close_key = !(code == HID_ENTER || code == HID_EQUALS || code == HID_MINUS || code == HID_RIGHT || code == HID_LEFT || code == HID_UP || code == HID_DOWN || code == HID_SPACE);
     if (code == HID_SPACE) return IV_HEART;   // Space hearts the picture, the caller keeps the list of favorites
     if (!close_key && piled_up()) return IV_NONE;
-    label_low = true;
     if (code == HID_ENTER) zoom_to((zi + 1) % nz, -1, -1);                         // each Enter zooms in one step, after the last it shows the whole picture again
     else if (code == HID_EQUALS) zoom_to(zi + 1, -1, -1);                          // plus: one step in
     else if (code == HID_MINUS) zoom_to(zi - 1, -1, -1);                           // minus: one step out
@@ -1165,13 +1170,12 @@ iv_action_t imgview_touch(touch_event_t te) {
             float z = zs[zi];
             cx = cx0 - (te.x - ix) / z / fw;
             cy = cy0 - (te.y - iy) / z / fh;
-            if (esp_timer_get_time() - render_end_us > 40000) { label_low = true; render(); pending = false; } else pending = true;
+            if (esp_timer_get_time() - render_end_us > 40000) { render(); pending = false; } else pending = true;
         }
     } else if (te.type == TOUCH_UP && moved && pending) { render(); pending = false; }
     else if (te.type == TOUCH_UP && !moved) {
         if (tn - it0 > 700000) return IV_CLOSE;   // holding a finger down closes the picture
         if (piled_up()) return IV_NONE;
-        label_low = true;
         if (tap_out) zoom_to(zi > 0 ? zi - 1 : 0, -1, -1);   // Ctrl and a tap: one step out
         else if (zi + 1 < nz) {   // a tap zooms in one step on the spot touched
             float z = zs[zi];
@@ -1201,7 +1205,8 @@ void imgview_forget(const char *path) {
     xSemaphoreGiveRecursive(pc_lock);
 }
 
-void imgview_note(const char *t) { label_low = true; label(t); }
+void imgview_note(const char *t) { label(t); }
+void imgview_redraw(void) { if (is_open) render(); }
 // Called often while a picture is open. Shows the next frame of an animation when it is time. True when the screen changed.
 bool imgview_tick(void) {
     if (!is_open || kind != K_GIF || !gif_playing) return false;
@@ -1252,9 +1257,9 @@ iv_action_t imgview_key2(uint16_t code, bool ctrl, bool alt) {
     if (code == HID_SPACE) return IV_HEART;
     if (ctrl && code == 42) return IV_DELETE;   // Ctrl and Backspace
     if (code == 42) return IV_CLOSE;
-    if (alt && (code == HID_UP || code == HID_DOWN)) { if (piled_up()) return IV_NONE; label_low = true; zoom_to(zi + (code == HID_UP ? 1 : -1), -1, -1); return IV_NONE; }
+    if (alt && (code == HID_UP || code == HID_DOWN)) { if (piled_up()) return IV_NONE; zoom_to(zi + (code == HID_UP ? 1 : -1), -1, -1); return IV_NONE; }
     if (ctrl && arrow) {
-        if (zi > 0 && !piled_up()) { label_low = true; pan(code == HID_RIGHT ? SW / 2 : code == HID_LEFT ? -SW / 2 : 0, code == HID_DOWN ? SH / 2 : code == HID_UP ? -SH / 2 : 0); }
+        if (zi > 0 && !piled_up()) { pan(code == HID_RIGHT ? SW / 2 : code == HID_LEFT ? -SW / 2 : 0, code == HID_DOWN ? SH / 2 : code == HID_UP ? -SH / 2 : 0); }
         return IV_NONE;
     }
     if (arrow) return (code == HID_RIGHT || code == HID_DOWN) ? IV_NEXT : IV_PREV;

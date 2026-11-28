@@ -15,6 +15,7 @@
 #include "driver/sdmmc_host.h"
 #include "driver/usb_serial_jtag.h"
 #include "a11_keys.h"
+#include "app_camera.h"
 #include "nrf_swd.h"
 #include "driver/gpio.h"
 #include "display.h"
@@ -494,6 +495,7 @@ static void ui_task(void *arg) {
     display_set_cursor(0, 0, CURSOR_NONE);
     QueueHandle_t q = xQueueCreate(16, sizeof(a11_event_t));
     a11_keys_start(q);
+    if (app_camera_wake()) app_camera_request();   // Ctrl and On goes to the Library and the camera folder, whichever program it was turned off in
     scan_files();
     draw();
     for (;;) {

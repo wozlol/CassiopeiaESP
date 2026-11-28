@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "jpeg_fast.h"
 
 typedef struct { int id, h, v, tq, dct, act, bw; uint8_t *pad; } comp_t;
@@ -25,9 +26,11 @@ struct jf {
     huff_t dc[4], ac[4];
     uint16_t q[4][64];
     // bit reader
-    uint8_t buf[8192];
+    uint8_t *buf;   // 32 KB, in the fast RAM: bigger reads from the card are quicker
     int bn, bp;
+    int64_t io_us;  // time spent in reads from the card during the last pass
     uint32_t acc; int cnt;
+    bool at_eof;    // the end of the file was read into the buffer
     bool eod;       // a marker or the end of the file was reached
     int marker;     // the marker that stopped the data, 0 for none
 };
@@ -52,11 +55,15 @@ static void huff_build(huff_t *t, const uint8_t *bits /* 16 */, const uint8_t *v
     t->ok = true;
 }
 
+#define JBUF 32768
 static void fill_more(jf_t *j) {   // keeps what is left of the buffer and reads on after it
     j->buf_off += j->bp;
     int rem = j->bn - j->bp;
     if (rem > 0) memmove(j->buf, j->buf + j->bp, (size_t)rem);
-    int n = (int)fread(j->buf + rem, 1, sizeof j->buf - (size_t)rem, j->f);
+    int64_t t0 = esp_timer_get_time();
+    int n = (int)fread(j->buf + rem, 1, JBUF - (size_t)rem, j->f);
+    j->io_us += esp_timer_get_time() - t0;
+    if (n < (int)(JBUF - (size_t)rem)) j->at_eof = true;
     j->bn = rem + (n > 0 ? n : 0);
     j->bp = 0;
 }
@@ -241,7 +248,8 @@ typedef struct {
     jf_t *j;
     int den, n, mw, mh, mow, moh, ow, oh, x0, y0, mx0, mx1, my0;
     uint16_t *out;
-    int pred[3];
+    int pred[3], x0d, y0d;
+    const struct fast *F;   // tables for the quick way through blocks that are only skipped, NULL when there was no room for them
     int16_t coef[64];
     uint8_t blk[3][4][64];   // the blocks of one MCU, n by n samples each, by component
 } ctx_t;
@@ -258,10 +266,92 @@ static bool ck_load(jf_t *j, int my, int cc, int *pred) {
     if (!j->ck || !j->ck_set[i]) return false;
     const ck_t *c = &j->ck[i];
     if (fseek(j->f, (long)c->off, SEEK_SET) != 0) return false;
-    j->bn = j->bp = 0; j->buf_off = (long)c->off;
+    j->bn = j->bp = 0; j->buf_off = (long)c->off; j->at_eof = false;
     j->acc = c->acc; j->cnt = c->cnt; j->eod = c->eod; j->marker = c->marker;
     for (int k = 0; k < 3; k++) pred[k] = c->pred[k];
     return true;
+}
+
+
+// ---- The quick way through a block that is only skipped, and through the one eighth view where only the first value of each block is used.
+// The bit reader lives in local variables, a code and the extra bits behind it are one table lookup, and the buffer is checked once for each MCU
+// instead of for every byte. This is where nearly all of the time of a first look at a camera picture goes.
+#define GUARD 2560   // the most bytes one MCU can use, so within it the buffer needs no end check
+#define SK_EOB 0x400
+typedef struct fast { uint16_t dc[4][512]; uint16_t ac[4][512]; } fast_t;
+static void fast_build(fast_t *F, const jf_t *j) {
+    for (int t = 0; t < 4; t++) for (int i = 0; i < 512; i++) {
+        F->dc[t][i] = j->dc[t].lut[i];   // length in the high byte, the size of the difference in the low byte
+        uint16_t e = j->ac[t].lut[i], v = 0;
+        if (e) {
+            int l = e >> 8, sym = e & 255, r = sym >> 4, sz = sym & 15;
+            if (sz) v = (uint16_t)((l + sz) | ((r + 1) << 5));   // bits to step over (the code and the extra bits), and how far on the coefficients go
+            else if (r == 15) v = (uint16_t)(l | (16 << 5));
+            else v = (uint16_t)(l | SK_EOB);
+        }
+        F->ac[t][i] = v;
+    }
+}
+static int long_code(const huff_t *t, uint32_t acc, int *len) {   // a code of ten bits or more
+    for (int l = 10; l <= 16; l++) {
+        int code = (int)(acc >> (32 - l));
+        if (t->maxcode[l] >= 0 && code <= t->maxcode[l] && code >= t->mincode[l]) { *len = l; return t->val[t->valptr[l] + code - t->mincode[l]]; }
+    }
+    *len = 16;
+    return 0;
+}
+#define FILL() while (cnt <= 24) { uint32_t b_; \
+    if (p < endp) { b_ = *p; if (b_ == 0xFF) { uint32_t nx_ = p + 1 < endp ? p[1] : 0xD9; if (nx_ == 0) p += 2; else { b_ = 0; marker = (int)nx_; eod = true; } } else p++; } \
+    else { b_ = 0; eod = true; } \
+    acc |= b_ << (24 - cnt); cnt += 8; }
+static void mcu_fast(ctx_t *x, bool inside) {
+    jf_t *j = x->j;
+    const fast_t *F = x->F;
+    uint32_t acc = j->acc;
+    int cnt = j->cnt, marker = j->marker;
+    const uint8_t *buf = j->buf, *p = buf + j->bp, *endp = buf + j->bn;
+    bool eod = j->eod;
+    for (int ci = 0; ci < j->nc; ci++) {
+        const comp_t *c = &j->c[ci];
+        const uint16_t *tdc = F->dc[c->dct], *tac = F->ac[c->act];
+        for (int bi = 0, nb = c->h * c->v; bi < nb; bi++) {
+            FILL();
+            uint16_t e = tdc[acc >> 23];
+            int s, l;
+            if (e) { l = e >> 8; s = e & 255; }
+            else s = long_code(&j->dc[c->dct], acc, &l);
+            acc <<= l; cnt -= l;
+            int diff = 0;
+            if (s) {
+                if (s > 16) s = 16;
+                FILL();
+                int v = (int)(acc >> (32 - s));
+                acc <<= s; cnt -= s;
+                diff = extend(v, s);
+            }
+            x->pred[ci] += diff;
+            int k = 1;
+            do {
+                FILL();
+                uint32_t a = tac[acc >> 23];
+                if (a) {
+                    int t = (int)(a & 31);
+                    acc <<= t; cnt -= t;
+                    if (a & SK_EOB) break;
+                    k += (int)(a >> 5) & 31;
+                } else {
+                    int sym = long_code(&j->ac[c->act], acc, &l);
+                    acc <<= l; cnt -= l;
+                    int r = sym >> 4, sz = sym & 15;
+                    if (sz) { FILL(); acc <<= sz; cnt -= sz; k += r + 1; }
+                    else if (r == 15) k += 16;
+                    else break;
+                }
+            } while (k < 64);
+            if (inside) { int pv = ((x->pred[ci] * j->q[c->tq][0] + 4) >> 3) + 128; x->blk[ci][bi][0] = (uint8_t)(pv < 0 ? 0 : pv > 255 ? 255 : pv); }
+        }
+    }
+    j->acc = acc; j->cnt = cnt; j->bp = (int)(p - buf); j->eod = eod; j->marker = marker;
 }
 
 // Reads one MCU, and when it is in the wanted part turns it into pixels.
@@ -270,7 +360,12 @@ static void do_mcu(ctx_t *x, int mx, int my, int mcu) {
     int n = x->n;
     if (j->ri && mcu && mcu % j->ri == 0) { restart_sync(j); x->pred[0] = x->pred[1] = x->pred[2] = 0; }
     bool inside = mx >= x->mx0 && mx <= x->mx1 && my >= x->my0;
-    for (int ci = 0; ci < j->nc; ci++) {
+    bool quick = x->F && (!inside || n == 1);
+    if (quick) {
+        if (j->bn - j->bp < GUARD && !j->at_eof) fill_more(j);
+        mcu_fast(x, inside);
+    }
+    for (int ci = 0; ci < j->nc && !quick; ci++) {
         comp_t *c = &j->c[ci];
         const huff_t *td = &j->dc[c->dct], *ta = &j->ac[c->act];
         for (int bi = 0; bi < c->h * c->v; bi++) {
@@ -307,6 +402,24 @@ static void do_mcu(ctx_t *x, int mx, int my, int mcu) {
         }
     }
     if (!inside) return;
+    if (n == 1 && (j->nc == 1 || (j->c[1].h == 1 && j->c[1].v == 1 && j->c[2].h == 1 && j->c[2].v == 1))) {   // one eighth: the chroma is one value for the whole MCU
+        int crr = 0, cgg = 0, cbb = 0;
+        if (j->nc == 3) {
+            int Cb = (int)x->blk[1][0][0] - 128, Cr = (int)x->blk[2][0][0] - 128;
+            crr = (91881 * Cr) >> 16; cgg = (22554 * Cb + 46802 * Cr) >> 16; cbb = (116130 * Cb) >> 16;
+        }
+        for (int py = 0; py < x->moh; py++) {
+            int oy = my * x->moh + py - x->y0d;
+            if (oy < 0 || oy >= x->oh || my * x->mh + py * x->den >= j->h) continue;
+            for (int px = 0; px < x->mow; px++) {
+                int ox = mx * x->mow + px - x->x0d;
+                if (ox < 0 || ox >= x->ow || mx * x->mw + px * x->den >= j->w) continue;
+                int Y = x->blk[0][py * j->c[0].h + px][0];
+                x->out[(size_t)oy * x->ow + ox] = j->nc == 1 ? pack565(Y, Y, Y) : pack565(Y + crr, Y - cgg, Y + cbb);
+            }
+        }
+        return;
+    }
     for (int py = 0; py < x->moh; py++) for (int px = 0; px < x->mow; px++) {   // one pixel for each sample of the shrunk blocks
         int ox = mx * x->mow + px - x->x0 / x->den, oy = my * x->moh + py - x->y0 / x->den;
         if (ox < 0 || oy < 0 || ox >= x->ow || oy >= x->oh || mx * x->mw + px * x->den >= j->w || my * x->mh + py * x->den >= j->h) continue;
@@ -327,17 +440,25 @@ static void do_mcu(ctx_t *x, int mx, int my, int mcu) {
 bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) {
     if (!cos_ready) cos_init();
     if (den != 1 && den != 2 && den != 4 && den != 8) return false;
-    ctx_t *x = heap_caps_calloc(1, sizeof *x, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ctx_t *x = heap_caps_calloc(1, sizeof *x, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!x) x = heap_caps_calloc(1, sizeof *x, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!x) return false;
+    fast_t *F = heap_caps_malloc(sizeof *F, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);   // without room for it the slower way is used
+    if (F) fast_build(F, j);
+    x->F = F;
     x->j = j; x->den = den; x->n = 8 / den; x->mw = 8 * j->hmax; x->mh = 8 * j->vmax; x->mow = x->mw / den; x->moh = x->mh / den;
-    x->ow = rw / den; x->oh = rh / den; x->x0 = x0; x->y0 = y0; x->out = out;
+    x->ow = rw / den; x->oh = rh / den; x->x0 = x0; x->y0 = y0; x->out = out; x->x0d = x0 / den; x->y0d = y0 / den;
     x->mx0 = x0 / x->mw; x->mx1 = (x0 + rw - 1) / x->mw; x->my0 = y0 / x->mh;
     int my1 = (y0 + rh - 1) / x->mh;
     if (x->mx1 >= j->mcux) x->mx1 = j->mcux - 1;
     if (my1 >= j->mcuy) my1 = j->mcuy - 1;
     memset(out, 0, (size_t)x->ow * x->oh * 2);
     j->f = fopen(j->path, "rb");
-    if (!j->f) { free(x); return false; }
+    if (!j->f) { free(F); free(x); return false; }
+    j->buf = heap_caps_malloc(JBUF, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!j->buf) j->buf = heap_caps_malloc(JBUF, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!j->buf) { fclose(j->f); j->f = NULL; free(F); free(x); return false; }
+    j->io_us = 0;
     setvbuf(j->f, NULL, _IONBF, 0);   // it has its own buffer
     // the index is made on a pass that starts at the beginning and reaches every MCU
     bool whole = x->mx0 == 0 && x->mx1 == j->mcux - 1 && my1 == j->mcuy - 1 && x->my0 == 0;
@@ -358,7 +479,7 @@ bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) 
     }
     if (!use_index) {
         fseek(j->f, j->data_off, SEEK_SET);
-        j->bn = j->bp = 0; j->buf_off = j->data_off; j->acc = 0; j->cnt = 0; j->eod = false; j->marker = 0;
+        j->bn = j->bp = 0; j->buf_off = j->data_off; j->acc = 0; j->cnt = 0; j->eod = false; j->marker = 0; j->at_eof = false;
         x->pred[0] = x->pred[1] = x->pred[2] = 0;
         int mcu = 0;
         for (int my = 0; my <= my1; my++) for (int mx = 0; mx < j->mcux; mx++, mcu++) {
@@ -368,6 +489,9 @@ bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) 
         if (whole && j->ck) j->indexed = true;
     }
     fclose(j->f); j->f = NULL;
+    free(j->buf); j->buf = NULL;
+    free(F);
     free(x);
     return ok;
 }
+int jf_io_ms(const jf_t *j) { return (int)(j->io_us / 1000); }

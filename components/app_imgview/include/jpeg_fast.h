@@ -12,3 +12,4 @@ bool jf_indexed(const jf_t *j);
 // into out, rw/den by rh/den pixels, panel ordered RGB565.
 bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out);
 void jf_close(jf_t *j);
+int jf_io_ms(const jf_t *j);   // how much of the last decode was spent reading the card, in milliseconds

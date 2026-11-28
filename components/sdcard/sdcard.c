@@ -28,7 +28,13 @@ bool sdcard_mount(void) {
     slot.width = 4;
     slot.clk = BOARD_SD_CLK; slot.cmd = BOARD_SD_CMD; slot.d0 = BOARD_SD_D0; slot.d1 = BOARD_SD_D1; slot.d2 = BOARD_SD_D2; slot.d3 = BOARD_SD_D3;
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;   // 40 MHz, twice the default, if the card and the wires manage it
     esp_err_t e = esp_vfs_fat_sdmmc_mount(SDCARD_MOUNT, &host, &slot, &mc, &card);
+    if (e != ESP_OK && e != ESP_FAIL) {   // no answer at the fast speed: once more at the ordinary one
+        host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+        e = esp_vfs_fat_sdmmc_mount(SDCARD_MOUNT, &host, &slot, &mc, &card);
+        if (e == ESP_OK) ESP_LOGW(TAG, "the card did not work at 40 MHz, it runs at 20 MHz");
+    }
     ok = e == ESP_OK;
     problem = ok ? 0 : (e == ESP_FAIL ? 2 : 1);   // the card answered but the file system would not mount, or there is no card
     if (ok) {   // our four folders are made on a card that is empty or already ours. A card from somewhere else is left exactly as it is.
@@ -44,7 +50,7 @@ bool sdcard_mount(void) {
         if (d) closedir(d);
         if (entries == 0 || ours) for (int i = 0; i < 4; i++) { char p[40]; snprintf(p, sizeof p, "%s/%s", SDCARD_MOUNT, DIRS[i]); mkdir(p, 0777); }
     }
-    if (ok) ESP_LOGI(TAG, "SD mounted, %llu MB", (unsigned long long)card->csd.capacity * card->csd.sector_size / (1024 * 1024));
+    if (ok) ESP_LOGI(TAG, "SD mounted at %d kHz, %llu MB", card->real_freq_khz, (unsigned long long)card->csd.capacity * card->csd.sector_size / (1024 * 1024));
     else ESP_LOGW(TAG, "SD mount failed (%s), it needs a FAT32 card", esp_err_to_name(e));
     return ok;
 }

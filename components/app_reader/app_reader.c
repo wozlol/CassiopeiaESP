@@ -912,9 +912,13 @@ static bool follow_link(int li) {
 }
 
 // ---------- browser ----------
-typedef struct { char name[64]; bool dir, pack, all, hub, files, term, loader; long size; } ent_t;
+typedef struct { char name[64]; bool dir, pack, all, hub, files, cam, term, loader; long size; } ent_t;
 static const char *(*files_handler)(void);
 void reader_set_files_handler(const char *(*h)(void)) { files_handler = h; }
+static void (*camera_text)(char *out, size_t cap), (*camera_open)(void);
+static bool start_camera;
+void reader_set_camera_row(void (*text)(char *out, size_t cap), void (*open)(void)) { camera_text = text; camera_open = open; }
+void reader_start_camera(void) { start_camera = true; }
 static bool doc_from_files;   // the document on screen came from the file manager, closing it goes back there
 static void run_files_row(void);
 static ent_t *ents;
@@ -925,6 +929,7 @@ static int ent_cmp(const void *a, const void *b) {
     const ent_t *x = a, *y = b;
     if (x->all != y->all) return x->all ? -1 : 1;
     if (x->files != y->files) return x->files ? -1 : 1;   // Files comes right under Search
+    if (x->cam != y->cam) return x->cam ? -1 : 1;       // and the Camera Folder right under Files
     if (x->term != y->term) return x->term ? -1 : 1;     // and the way back to the terminal right under Files
     if (x->loader != y->loader) return x->loader ? -1 : 1;
     if (x->hub != y->hub) return x->hub ? -1 : 1;
@@ -1003,6 +1008,12 @@ static void browse(const char *dir) {
             snprintf(ents[nents].name, sizeof ents[nents].name, "Files, pictures, sounds and the whole card");
             ents[nents].dir = true; ents[nents].files = true;
             nents++;
+            if (camera_text && camera_open && nents < MAX_ENT) {   // the Camera Folder, the same place Ctrl and On opens
+                memset(&ents[nents], 0, sizeof(ent_t));
+                camera_text(ents[nents].name, sizeof ents[nents].name);
+                ents[nents].dir = true; ents[nents].cam = true;
+                nents++;
+            }
         }
     }
     qsort(ents, nents, sizeof(ent_t), ent_cmp);
@@ -1037,6 +1048,7 @@ static void draw_browse(void) {
         if (x->hub) snprintf(b, sizeof b, " [topics] %.200s", x->name);
         else if (x->all) snprintf(b, sizeof b, " [search] %.200s", x->name);
         else if (x->files) snprintf(b, sizeof b, " [files]  %.200s", x->name);
+        else if (x->cam) snprintf(b, sizeof b, " [camera] %.200s", x->name);
         else if (x->term || x->loader) snprintf(b, sizeof b, " [exit]   %.200s", x->name);
         else if (x->pack) snprintf(b, sizeof b, " [pack] %.200s", x->name);
         else if (x->dir) snprintf(b, sizeof b, " [dir]  %.200s", x->name);
@@ -1456,6 +1468,7 @@ static void open_entry(int i) {
     if (x->term) { quit_app = APP_BACK; return; }
     if (x->loader) { to_loader(); return; }
     if (x->files && files_handler) { run_files_row(); return; }
+    if (x->cam && camera_open && files_handler) { camera_open(); run_files_row(); return; }
     if (x->all) { search_all = true; text_mode = true; query[0] = 0; qcur = 0; nres = 0; rsel = 0; results_fresh = false; state = ST_SEARCH; }
     else if (x->pack) {
         int pi = -1;
@@ -1723,6 +1736,7 @@ app_exit_t reader_app(QueueHandle_t q, QueueHandle_t tq) {
     sdcard_mount();
     if (state == ST_BROWSE || state == ST_MENU) { state = ST_BROWSE; browse(cwd[0] ? cwd : LIB); }
     ESP_LOGI(TAG, "reader ready, %d entries", nents);
+    if (start_camera) { start_camera = false; if (camera_open && files_handler) { camera_open(); run_files_row(); } }   // Ctrl and On: straight into the Camera Folder
     while (!quit_app) {
         a11_event_t ev;
         touch_event_t te;

@@ -12,6 +12,7 @@
 #include "vtkeys.h"
 #include "esp_timer.h"
 #include "esp_task_wdt.h"
+#include "app_camera.h"
 #include "app_files.h"
 
 static QueueHandle_t key_q, touch_q;
@@ -52,6 +53,7 @@ void app_main(void) {
     terminal_start(cols, rows);
     QueueHandle_t q = key_q = xQueueCreate(32, sizeof(a11_event_t));
     a11_keys_start(q);   // before ui_ready, it reads which keys woke the device from Off
+    if (app_camera_wake()) app_camera_request();   // Ctrl and On goes to the Library and the camera folder, before any PIN screen
     ui_ready();
     status_led_start();
     QueueHandle_t tq = touch_q = xQueueCreate(32, sizeof(touch_event_t));

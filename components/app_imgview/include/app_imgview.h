@@ -40,3 +40,4 @@ void imgview_stash(void);
 // screen changed. Space pauses, Ctrl with Up or Down changes the speed, Ctrl with Left or Right steps a frame, all through imgview_key2.
 bool imgview_tick(void);
 void imgview_note(const char *text);   // a small note over the picture, digits and a few symbols only
+void imgview_redraw(void);   // draws the picture again, which also clears a note

@@ -9,6 +9,7 @@
 #include "a11_keys.h"
 #include "app_files.h"
 #include "app_imgview.h"
+#include "app_camera.h"
 #include "app_switch.h"
 #include "board.h"
 #include "display.h"
@@ -67,6 +68,19 @@ static void (*sound_handler)(const char *path);
 void files_set_sound_handler(void (*h)(const char *path)) { sound_handler = h; }
 static int slide_secs;            // 0: no slide show, else the seconds each picture stays
 static int64_t slide_next_us;
+static bool slide_typing;         // the person is typing their own time
+static char slide_buf[8];
+static int slide_len;
+static void slide_start(int secs) {
+    if (secs < 1) secs = 1;
+    if (secs > 86400) secs = 86400;
+    slide_secs = secs;
+    slide_next_us = esp_timer_get_time() + (int64_t)secs * 1000000;
+    char n[24];
+    if (secs % 60 == 0) snprintf(n, sizeof n, "> %dm", secs / 60); else snprintf(n, sizeof n, "> %ds", secs);
+    imgview_note(n);
+}
+static void slide_prompt(void) { char n[24]; snprintf(n, sizeof n, "T %s_ s/m", slide_buf); imgview_note(n); }
 static int pic_idx;
 // thumbnails: the pictures of the folder, 4 across, scrolled by dragging
 #define TCOLS 4
@@ -157,7 +171,17 @@ static void apply_brightness(int idx) {
     status_led_set_brightness(BRIGHT[bright_idx]);   // the back light dims with the screen
     settings_set("bl", bright_idx);
 }
+static state_t msg_back = ST_LIST;   // where any key goes from a message
 static void msg_show(const char *fmt, const char *a) { snprintf(msg_text, sizeof msg_text, fmt, a ? a : ""); state = ST_MSG; }
+static char start_dir[300];   // set by the program that wants the next run of the file manager to open here
+static bool start_thumbs;
+void files_open_at(const char *dir, bool thumbs) { snprintf(start_dir, sizeof start_dir, "%s", dir); start_thumbs = thumbs; }
+static void camera_here(void) {   // the folder on screen becomes the Camera Folder
+    const char *rel = cwd + strlen(ROOT);
+    app_camera_set_folder(rel[0] ? rel : "/");
+    msg_back = state == ST_THUMBS ? ST_THUMBS : ST_LIST;
+    msg_show("Camera Folder is now %s. Hold Ctrl and press On to open it.", rel[0] ? rel : "/");
+}
 
 // ---------- the list ----------
 static int ent_cmp(const void *a, const void *b) {
@@ -242,9 +266,9 @@ static bool is_doc(const char *n) {   // plain text and the markup the reader ca
 static int next_picture(int from, int dir);
 // Gets the pictures next to this one ready in the background: two ahead in the direction of travel and one behind.
 static void preload_around(int idx, int dir) {
-    const char *paths[3]; static char buf[3][400];
+    const char *paths[4]; static char buf[4][400];   // three ahead in the direction of travel, one behind
     int n = 0, i = idx;
-    for (int k = 0; k < 2; k++) { int nx = next_picture(i, dir); if (nx == i) break; i = nx; const char *e = strrchr(ents[i].name, '.'); if (!e || (strcasecmp(e, ".jpg") && strcasecmp(e, ".jpeg"))) continue; snprintf(buf[n], sizeof buf[n], "%.255s/%.100s", cwd, ents[i].name); paths[n] = buf[n]; n++; }
+    for (int k = 0; k < 3; k++) { int nx = next_picture(i, dir); if (nx == i) break; i = nx; const char *e = strrchr(ents[i].name, '.'); if (!e || (strcasecmp(e, ".jpg") && strcasecmp(e, ".jpeg"))) continue; snprintf(buf[n], sizeof buf[n], "%.255s/%.100s", cwd, ents[i].name); paths[n] = buf[n]; n++; }
     int pv = next_picture(idx, -dir);
     const char *pe = pv != idx ? strrchr(ents[pv].name, '.') : NULL;
     if (pv != idx && pe && (!strcasecmp(pe, ".jpg") || !strcasecmp(pe, ".jpeg"))) { snprintf(buf[n], sizeof buf[n], "%.255s/%.100s", cwd, ents[pv].name); paths[n] = buf[n]; n++; }
@@ -279,7 +303,7 @@ static void thumbs_scroll_to_sel(void) {
     if (toff < 0) toff = 0;
 }
 static void leave_picture(void) {
-    slide_secs = 0;
+    slide_secs = 0; slide_typing = false;
     imgview_close();
     if (from_thumbs && ntp) {
         for (int k = 0; k < ntp; k++) if (tpics[k] == pic_idx) tsel = k;
@@ -490,7 +514,7 @@ static void draw_screen(void) {
     }
     snprintf(b, sizeof b, "Files  %.200s", cwd + strlen(ROOT));
     header(b);
-    const char *hint = cut_path[0] ? "Enter open   d delete   p paste here   x cut again   n new folder   e eject   Esc up" : "Enter open   d delete   x cut   n new folder   v thumbnails   e eject card   Esc up   GUI back";
+    const char *hint = cut_path[0] ? "Enter open   d delete   p paste here   x cut again   n new folder   e eject   Esc up" : "Enter open   d delete   x cut   n new folder   v thumbnails   c camera folder   e eject card   Esc up   GUI back";
     last_foot_n = foot_n_for(hint);
     int visible = rows - 1 - last_foot_n;
     fix_top(bsel, &btop, visible, nents);
@@ -534,6 +558,7 @@ static void key_list(uint16_t code) {
     else if (code == HID_PGDN) bsel = bsel + vis < nents ? bsel + vis : (nents ? nents - 1 : 0);
     else if (code == HID_ENTER && nents && ents[bsel].dir) { char p[400]; snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[bsel].name); browse(p); auto_thumbs(); }
     else if (c == 'v') thumbs_enter(nents ? bsel : -1);
+    else if (c == 'c') camera_here();
     else if (code == HID_ENTER && nents && is_jpeg(ents[bsel].name)) {
         pic_idx = bsel;
         state = ST_PICTURE;
@@ -612,7 +637,7 @@ static void handle_key(a11_event_t ev) {
     switch (state) {
         case ST_LIST: key_list(code); break;
         case ST_NEWDIR: key_newdir(code); break;
-        case ST_MSG: state = ST_LIST; break;
+        case ST_MSG: state = msg_back; msg_back = ST_LIST; break;
         case ST_NOCARD: {
             int nopt = sound_handler ? 4 : 3;
             if (code == HID_ESC) quit_app = APP_BACK;
@@ -636,6 +661,7 @@ static void handle_key(a11_event_t ev) {
             else if (alt && code == HID_RIGHT) { tsel = ntp ? ntp - 1 : 0; thumbs_scroll_to_sel(); break; }
             if (ctrl && code == HID_BACKSPACE) { if (ntp) request_delete(tpics[tsel], true); break; }
             if (code == HID_SPACE) { if (ntp) hearts_toggle(tpics[tsel]); break; }   // hearts work here too
+            if (tc == 'c') { camera_here(); break; }
             if (code == HID_LEFT && tsel > 0) tsel--;
             else if (code == HID_RIGHT && tsel + 1 < ntp) tsel++;
             else if (code == HID_UP && tsel >= TCOLS) tsel -= TCOLS;
@@ -653,9 +679,29 @@ static void handle_key(a11_event_t ev) {
         }
         case ST_PICTURE: {
             char dg = a11_hid_to_char(code, false, false);
-            if (dg >= '0' && dg <= '9') {   // 1 to 9 start a slide show with that many seconds between pictures, 0 stops it
+            if (slide_typing) {   // their own time: digits, then s for seconds or m for minutes (Enter is seconds), Esc leaves
+                if (dg >= '0' && dg <= '9') { if (slide_len < 5) { slide_buf[slide_len++] = dg; slide_buf[slide_len] = 0; } slide_prompt(); }
+                else if (code == HID_BACKSPACE) { if (slide_len) slide_buf[--slide_len] = 0; slide_prompt(); }
+                else if ((dg == 's' || dg == 'm' || code == HID_ENTER) && slide_len) {
+                    long v = atol(slide_buf) * (dg == 'm' ? 60 : 1);
+                    if (v < 1) v = 1;
+                    if (v > 86400) v = 86400;
+                    slide_typing = false;
+                    settings_set("slidesecs", (int32_t)v);   // kept for next time
+                    slide_start((int)v);
+                }
+                else if (code == HID_ESC) { slide_typing = false; imgview_redraw(); }
+                break;
+            }
+            if (dg >= '0' && dg <= '9') {   // 1 to 9 start a slide show with that many seconds between pictures, Ctrl with 1 to 9 is that many tens of minutes, 0 stops it
                 if (dg == '0') { slide_secs = 0; imgview_note("||"); }
-                else { slide_secs = dg - '0'; slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000; char t[8]; snprintf(t, sizeof t, "> %d", slide_secs); imgview_note(t); }
+                else slide_start(ctrl ? (dg - '0') * 600 : dg - '0');
+                break;
+            }
+            if (dg == 't' || dg == 's') {   // T asks for their own time and keeps it, S plays the slide show again with the kept time
+                int saved = settings_get("slidesecs", 0);
+                if (dg == 's' && saved > 0) { slide_start(saved); break; }
+                slide_typing = true; slide_len = 0; slide_buf[0] = 0; slide_prompt();
                 break;
             }
             iv_action_t act = imgview_key2(code, ctrl, alt);
@@ -663,6 +709,7 @@ static void handle_key(a11_event_t ev) {
                 int dir = act == IV_PREV ? -1 : 1;
                 int n = next_picture(pic_idx, dir);
                 if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, dir)) { leave_picture(); msg_show("%s", imgview_error()); } }
+                if (slide_secs) slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;   // a flip by hand starts the wait again
             }
             else if (act == IV_HEART) { hearts_toggle(pic_idx); imgview_set_heart(ents[pic_idx].heart); }
             else if (act == IV_DELETE) request_delete(pic_idx, false);
@@ -738,6 +785,15 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
     scr_alloc();
     sdcard_mount();
     browse(cwd[0] ? cwd : ROOT);
+    if (start_dir[0]) {   // opened for a reason: this folder, as thumbnails when asked
+        char d[300];
+        snprintf(d, sizeof d, "%s", start_dir);
+        start_dir[0] = 0;
+        struct stat st;
+        if (!sdcard_ok()) { /* no card: the screen for that comes by itself */ }
+        else if (stat(d, &st) == 0 && S_ISDIR(st.st_mode)) { browse(d); if (start_thumbs) thumbs_enter(-1); }
+        else { browse(ROOT); msg_back = ST_LIST; msg_show("The Camera Folder %s is not on this card. Open the folder you want and press c.", d + strlen(ROOT)); }
+    }
     int64_t last_draw = 0;
     while (!quit_app) {
         a11_event_t ev;
@@ -756,7 +812,7 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
         }
         if (state == ST_PICTURE) {
             if (imgview_tick()) last_draw = now;   // the next frame of an animation
-            if (slide_secs && esp_timer_get_time() >= slide_next_us) {   // the slide show goes on to the next picture and round to the first at the end
+            if (slide_secs && !slide_typing && esp_timer_get_time() >= slide_next_us) {   // the slide show goes on to the next picture and round to the first at the end
                 int n = next_picture(pic_idx, 1);
                 if (n == pic_idx) { for (int i = 0; i < nents; i++) if (is_picture_ent(i)) { n = i; break; } }
                 if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, 1)) { leave_picture(); msg_show("%s", imgview_error()); } }

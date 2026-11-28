@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "a11_keys.h"
+#include "app_camera.h"
 #include "display.h"
 #include "status_led.h"
 #include "esp_random.h"
@@ -24,6 +25,12 @@ static bool cold_start, deep_wake;   // how this run began
 #define MOD_CTRL 2
 #define MOD_ALT 4
 #define MOD_GUI 8
+
+static bool running_is(const char *name) {   // this program is the one built with that name
+    esp_app_desc_t d;
+    const esp_partition_t *p = esp_ota_get_running_partition();
+    return p && esp_ota_get_partition_description(p, &d) == ESP_OK && !strcmp(d.project_name, name);
+}
 
 void launcher_guard_go_loader(void) {
     const esp_partition_t *f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
@@ -131,6 +138,8 @@ static void guard_task(void *arg) {
             for (int i = 0; i < n; i++) m |= codes[i] == A11_HID_LEFT_SHIFT ? MOD_SHIFT : codes[i] == A11_HID_LEFT_CTRL ? MOD_CTRL : codes[i] == 226 ? MOD_ALT : codes[i] == A11_HID_LEFT_GUI ? MOD_GUI : 0;
             int secret = settings_get("wakemask", MOD_CTRL | MOD_GUI);
             if (n >= 0 && m == MOD_GUI && secret != MOD_GUI) { ESP_LOGW(TAG, "GUI held with On, back to the loader"); launcher_guard_go_loader(); }
+            // Ctrl held with On: the Library with the camera folder, from any program that has not done it itself
+            if (n >= 0 && m == MOD_CTRL && secret != MOD_CTRL && !running_is("library")) { ESP_LOGW(TAG, "Ctrl held with On, the camera folder"); app_camera_request(); }
         }
         if (a11_keys_down(A11_HID_LEFT_GUI) && a11_keys_down(A11_HID_ESCAPE)) fx_run();
     }
