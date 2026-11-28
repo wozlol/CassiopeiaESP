@@ -337,6 +337,14 @@ static int next_picture(int from, int dir) {
     for (int i = from + dir; i >= 0 && i < nents; i += dir) if (!ents[i].dir && is_jpeg(ents[i].name)) return i;
     return from;
 }
+static bool is_picture_ent(int i);
+// The same, and past the last picture it goes round to the first, and the other way.
+static int next_picture_wrap(int from, int dir) {
+    int n = next_picture(from, dir);
+    if (n != from) return n;
+    for (int i = dir > 0 ? 0 : nents - 1; i >= 0 && i < nents; i += dir > 0 ? 1 : -1) if (is_picture_ent(i)) return i;
+    return from;
+}
 static void thumbs_free(void) {
     if (tthumb) for (int i = 0; i < ntp; i++) free(tthumb[i]);
     free(tthumb); free(tfail); free(tpics); free(tscreen);
@@ -810,8 +818,8 @@ static void handle_key(a11_event_t ev) {
             iv_action_t act = imgview_key2(code, ctrl, alt);
             if (act == IV_NEXT || act == IV_PREV) {
                 int dir = act == IV_PREV ? -1 : 1;
-                int n = next_picture(pic_idx, dir);
-                for (int more = queued_flips(code); more > 0 && n != pic_idx; more--) { int m = next_picture(n, dir); if (m == n) break; n = m; }   // pressed again before this one showed: go past
+                int n = next_picture_wrap(pic_idx, dir);
+                for (int more = queued_flips(code); more > 0 && n != pic_idx; more--) { int m = next_picture_wrap(n, dir); if (m == n) break; n = m; }   // pressed again before this one showed: go past
                 if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, dir)) { leave_picture(); msg_show("%s", imgview_error()); } }
                 if (slide_secs) slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;   // a flip by hand starts the wait again
             }
