@@ -34,6 +34,7 @@ static QueueHandle_t g_q, g_tq;
 static int bright_idx;
 
 // Files plays sounds with the same player the Library has always had.
+static app_exit_t run_menu(void) { return reader_menu_modal(g_q, g_tq); }
 static void play_sound(const char *path) { media_app_file(g_q, g_tq, path); }
 // The Files row of the reader list. A text file chosen there comes back as a path for the reader to show.
 static const char *run_files(void) {
@@ -88,6 +89,7 @@ void app_main(void) {
     touch_start(tq);
     g_q = q; g_tq = tq;
     files_set_sound_handler(play_sound);
+    files_set_menu_handler(run_menu);
     reader_set_files_handler(run_files);
     reader_set_camera_row(camera_text, camera_open);
     reader_set_vault_handler(files_open_vault);

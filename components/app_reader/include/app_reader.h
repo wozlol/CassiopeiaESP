@@ -11,3 +11,4 @@ void reader_set_files_handler(const char *(*handler)(void));   // returns the pa
 void reader_set_camera_row(void (*text)(char *out, size_t cap), void (*open)(void));
 void reader_start_camera(void);   // the next run of the reader begins in the Camera Folder
 void reader_set_vault_handler(void (*handler)(void));
+app_exit_t reader_menu_modal(QueueHandle_t keys, QueueHandle_t touch);   // runs just the GUI menu, for the file manager

@@ -13,3 +13,4 @@ const char *files_take_doc(void);
 void files_open_at(const char *dir, bool thumbs, const char *select);   // select: the name of the picture to start on, or NULL
 void files_open_vault(void);   // the next run of the file manager starts at the password of the vault
 void files_set_receive_handler(const char *(*handler)(bool on));   // only in the program that has Wi-Fi: starts or stops receiving, returns the address to open
+void files_set_menu_handler(app_exit_t (*handler)(void));   // GUI on its own runs this, it shows the GUI menu and returns APP_NONE or where to go

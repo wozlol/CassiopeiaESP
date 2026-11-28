@@ -1742,6 +1742,38 @@ static void handle_touch(touch_event_t te) {
     }
 }
 
+// Only the GUI menu, for the file manager: the same menu as in the Library list. GUI or Esc closes it, and the row for the terminal or the loader leaves.
+app_exit_t reader_menu_modal(QueueHandle_t q, QueueHandle_t tq) {
+    quit_app = APP_NONE;
+    shift = ctrl = alt = gui = false;
+    gui_tap = false;
+    font_idx = settings_get("font", 0);
+    theme_idx = settings_get("theme", 0);
+    bright_idx = settings_get("bl", 5);
+    if (bright_idx < 0 || bright_idx > 5) bright_idx = 5;
+    display_set_theme(themes_get(theme_idx % themes_count()));
+    display_set_backlight(BRIGHT[bright_idx]);
+    display_set_font(font_idx, &cols, &rows);
+    scr_alloc();
+    display_raw(false);
+    menu_back = ST_BROWSE;
+    menu_sel = 0;
+    state = ST_MENU;
+    draw();
+    while (state == ST_MENU && !quit_app) {
+        a11_event_t ev;
+        touch_event_t te;
+        bool changed = false;
+        while (xQueueReceive(tq, &te, 0) == pdTRUE) { handle_touch(te); changed = true; }
+        if (xQueueReceive(q, &ev, pdMS_TO_TICKS(40)) == pdTRUE) { handle_key(ev); changed = true; }
+        if (changed && state == ST_MENU) draw();
+    }
+    if (state == ST_MENU) state = ST_BROWSE;
+    free(scr); free(back_buf);
+    scr = back_buf = NULL;
+    return quit_app;
+}
+
 app_exit_t reader_app(QueueHandle_t q, QueueHandle_t tq) {
     quit_app = APP_NONE;
     shift = ctrl = alt = gui = false;

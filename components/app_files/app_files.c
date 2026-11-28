@@ -194,6 +194,8 @@ static char vpw[64], vpw1[64], vmsg[60];
 static int vpwl;
 static bool vault_start, vault_from_start;
 static const char *(*receive_handler)(bool on);
+static app_exit_t (*menu_handler)(void);
+void files_set_menu_handler(app_exit_t (*h)(void)) { menu_handler = h; }
 static char vurl[80];
 void files_set_receive_handler(const char *(*h)(bool on)) { receive_handler = h; }
 void files_open_vault(void) { vault_start = true; }
@@ -807,7 +809,19 @@ static void handle_key(a11_event_t ev) {
     if (code == A11_HID_LEFT_GUI) {
         gui = ev.down;
         if (ev.down) gui_tap = true;
-        else if (gui_tap) { gui_tap = false; quit_app = APP_BACK; }   // GUI on its own goes back to the terminal
+        else if (gui_tap) {   // GUI on its own opens the GUI menu, and again closes it. Esc is the way back.
+            gui_tap = false;
+            if (menu_handler) {
+                bool was_pic = state == ST_PICTURE;
+                app_exit_t r = menu_handler();
+                font_idx = settings_get("font", font_idx);
+                display_set_font(font_idx, &cols, &rows);
+                scr_alloc();
+                if (r != APP_NONE) quit_app = r;
+                else if (was_pic) imgview_redraw();
+                else if (state == ST_THUMBS) { display_raw(true); thumbs_draw(); }
+            } else quit_app = APP_BACK;
+        }
         return;
     }
     if (!ev.down) return;
