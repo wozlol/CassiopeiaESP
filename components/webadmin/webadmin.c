@@ -620,7 +620,7 @@ static void supervisor(void *arg) {
                 int c = accept(listen_fd, NULL, NULL);
                 if (c >= 0) {
                     if (conns >= 4) { say(c, 429, "busy"); close(c); }
-                    else { conns++; if (xTaskCreate(conn_task, "webconn", 9216, (void *)(intptr_t)c, 4, NULL) != pdPASS) { conns--; close(c); } }
+                    else { conns++; if (xTaskCreate(conn_task, "webconn", 14336, (void *)(intptr_t)c, 4, NULL) != pdPASS) { conns--; close(c); } }
                 }
             }
         } else vTaskDelay(pdMS_TO_TICKS(1000));

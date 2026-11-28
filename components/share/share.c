@@ -19,36 +19,34 @@ bool share_active(void) { return active; }
 void share_set_active(bool on) { active = on; }
 
 static void scan_dir(const char *dir, const char *rel, int depth) {
-    char p[300];
-    snprintf(p, sizeof p, "%.250s/hearts.txt", dir);
-    FILE *f = fopen(p, "r");
+    // the buffers are on the heap, this goes several folders deep and runs in a task with a small stack
+    struct { char p[300], sub[300], subrel[96], line[128]; } *b = malloc(sizeof *b);
+    if (!b) return;
+    snprintf(b->p, sizeof b->p, "%.250s/hearts.txt", dir);
+    FILE *f = fopen(b->p, "r");
     if (f) {
-        char line[128];
-        while (fgets(line, sizeof line, f) && count < SHARE_MAX) {
-            size_t n = strlen(line);
-            while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ')) line[--n] = 0;
+        while (fgets(b->line, sizeof b->line, f) && count < SHARE_MAX) {
+            size_t n = strlen(b->line);
+            while (n && (b->line[n - 1] == '\n' || b->line[n - 1] == '\r' || b->line[n - 1] == ' ')) b->line[--n] = 0;
             if (!n) continue;
             struct stat st;
-            snprintf(p, sizeof p, "%.200s/%.90s", dir, line);
-            if (stat(p, &st) != 0 || S_ISDIR(st.st_mode)) continue;
-            snprintf(names[count], sizeof names[count], "%s%s%.60s", rel, rel[0] ? "/" : "", line);
+            snprintf(b->p, sizeof b->p, "%.200s/%.90s", dir, b->line);
+            if (stat(b->p, &st) != 0 || S_ISDIR(st.st_mode)) continue;
+            snprintf(names[count], sizeof names[count], "%s%s%.60s", rel, rel[0] ? "/" : "", b->line);
             sizes[count++] = (long)st.st_size;
         }
         fclose(f);
     }
-    if (depth >= 5) return;
-    DIR *d = opendir(dir);
-    if (!d) return;
+    DIR *d = depth < 5 ? opendir(dir) : NULL;
     struct dirent *e;
-    while ((e = readdir(d)) && count < SHARE_MAX) {
-        if (e->d_name[0] == '.' || strlen(e->d_name) > 60) continue;
-        char sub[300], subrel[96];
-        snprintf(sub, sizeof sub, "%.200s/%.60s", dir, e->d_name);
-        if (e->d_type != DT_DIR) continue;   // the listing says what each one is, no need to ask the card about every picture
-        snprintf(subrel, sizeof subrel, "%.30s%s%.60s", rel, rel[0] ? "/" : "", e->d_name);
-        scan_dir(sub, subrel, depth + 1);
+    while (d && (e = readdir(d)) && count < SHARE_MAX) {
+        if (e->d_name[0] == '.' || strlen(e->d_name) > 60 || e->d_type != DT_DIR) continue;
+        snprintf(b->sub, sizeof b->sub, "%.200s/%.60s", dir, e->d_name);
+        snprintf(b->subrel, sizeof b->subrel, "%.30s%s%.60s", rel, rel[0] ? "/" : "", e->d_name);
+        scan_dir(b->sub, b->subrel, depth + 1);
     }
-    closedir(d);
+    if (d) closedir(d);
+    free(b);
 }
 int share_scan(void) { count = 0; scan_dir(ROOT, "", 0); ESP_LOGI(TAG, "%d hearted pictures", count); return count; }
 const char *share_name(int i) { return i >= 0 && i < count ? names[i] : ""; }
