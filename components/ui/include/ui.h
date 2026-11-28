@@ -34,3 +34,6 @@ void ui_ready(void);
 
 // Feed every touch event. Dragging up and down scrolls back through the conversation.
 void ui_touch(touch_event_t ev);
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+void ui_menu_modal(QueueHandle_t keys, QueueHandle_t touch);   // runs just the GUI menu over a full screen app, returns when it closes

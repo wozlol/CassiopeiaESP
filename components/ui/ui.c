@@ -322,6 +322,7 @@ static void close_ui(void) {
     vterm_cursor_refresh();
 }
 
+static bool in_modal;   // the menu was opened from inside the file manager
 static void launch_app(int which);
 static void go_sleep(void);
 static void to_loader(void) {
@@ -1783,8 +1784,8 @@ static void key_menu(uint16_t code) {
             else if (menu_sel == M_BATT) { batt_sel = 0; state = UI_BATT; }
             else if (menu_sel == M_SEC) { sec_sel = 0; state = UI_SEC; }
             else if (menu_sel == M_STATUS) state = UI_STATUS;
-            else if (menu_sel == M_FILES) { launch_app(2); return; }
-            else if (menu_sel == M_SHARE) { launch_app(3); return; }
+            else if (menu_sel == M_FILES) { if (in_modal) close_ui(); else launch_app(2); return; }   // from inside the file manager it just closes the menu
+            else if (menu_sel == M_SHARE) { if (in_modal) close_ui(); else launch_app(3); return; }
             else if (menu_sel == M_LIBRARY) { if (!app_switch("library")) msg_show(UI_MENU, "The Library is not installed yet. Open the loader and install library.bin from the card"); return; }
             else if (menu_sel == M_LOADER) to_loader();
             break;
@@ -2384,6 +2385,28 @@ bool ui_handle(a11_event_t *evp) {
 
 // Touch. In the terminal a vertical drag scrolls back through the conversation, like a mouse wheel. One step per
 // three text rows of finger travel. Dragging down shows older text. In menus a drag moves the highlight.
+// The GUI menu opened from inside the file manager, which keeps running underneath: it is left exactly as it was when the menu closes.
+void ui_menu_modal(QueueHandle_t kq, QueueHandle_t tq) {
+    in_modal = true;
+    shift = ctrl = alt = gui = gui_tap = false;
+    menu_sel = 0;
+    state = UI_OFF;
+    open_ui(UI_MENU);
+    redraw();
+    int64_t last_tick = 0;
+    while (state != UI_OFF) {
+        touch_event_t te;
+        while (xQueueReceive(tq, &te, 0) == pdTRUE) ui_touch(te);
+        a11_event_t ev;
+        bool got = xQueueReceive(kq, &ev, pdMS_TO_TICKS(20)) == pdTRUE;
+        if (!got || esp_timer_get_time() - last_tick > 100000) { ui_tick(); last_tick = esp_timer_get_time(); }
+        if (got) ui_handle(&ev);
+    }
+    in_modal = false;
+    vterm_hold_cursor(true);   // the file manager is on screen again
+    shift = ctrl = alt = gui = gui_tap = false;
+}
+
 void ui_touch(touch_event_t ev) {
     static int start_y, acc;
     last_input_us = esp_timer_get_time();

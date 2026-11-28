@@ -128,6 +128,7 @@ static int share_screen(void) {
     return result;
 }
 
+static app_exit_t menu_handler(void) { ui_menu_modal(key_q, touch_q); return APP_NONE; }
 static int run_app(int which) {   // 2 is the file manager, 3 is Share hearts. The reader and media are in the Library program
     esp_task_wdt_delete(NULL);
     if (which == 3) { int r = share_screen(); esp_task_wdt_add(NULL); return r; }
@@ -159,6 +160,7 @@ void app_main(void) {
     launcher_guard_start();
     display_init();
     files_set_receive_handler(receive_handler);
+    files_set_menu_handler(menu_handler);
     ui_callbacks_t cbs = {.send = session_send, .terminal_reset = terminal_start, .run_app = run_app};
     int cols, rows;
     ui_init(&cbs, &cols, &rows);
