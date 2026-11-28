@@ -372,6 +372,7 @@ static bool thumbs_enter(int from_idx) {
     thumbs_scroll_to_sel();
     display_set_scrollbar(0, 0, 0);
     state = ST_THUMBS;
+    if (ntp) imgview_scan_start(cwd, ents[tpics[tsel]].name);   // quick copies for this folder start now, while the thumbnails fill in
     return true;
 }
 static void thumbs_leave(void) {

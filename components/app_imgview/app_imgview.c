@@ -511,6 +511,18 @@ static void scan_folder(int gen) {
     scanning = 0;
     free(names);
 }
+static void preload_task(void *arg);
+void imgview_scan_start(const char *dir, const char *current) {   // starts making quick copies for the folder now, nearest the current picture first
+    pc_init();
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    snprintf(scan_dir, sizeof scan_dir, "%s", dir);
+    snprintf(scan_cur, sizeof scan_cur, "%s", current);
+    pre_n = 0;
+    pre_gen++;
+    if (!pre_task) xTaskCreatePinnedToCore(preload_task, "imgpre", 6144, NULL, 1, &pre_task, 1);
+    xSemaphoreGiveRecursive(pc_lock);
+    if (pre_task) xTaskNotifyGive(pre_task);
+}
 void imgview_scan_dir(const char *dir, const char *current) {
     snprintf(scan_dir, sizeof scan_dir, "%s", dir);
     snprintf(scan_cur, sizeof scan_cur, "%s", current);
