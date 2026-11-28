@@ -312,7 +312,49 @@ static bool pc_open(pc_t *e, const char *path) {
 #define QDIR "/sdcard/.cache"
 #define QMAGIC 0x32515721u
 typedef struct { uint32_t magic, key, ckn; uint16_t w, h, ovw, ovh, cks; } qhdr_t;
-static bool quick_on(void) { return settings_get("quickcopy", 1) != 0; }
+static int quick_mode(void) { int m = settings_get("quickcopy", 1); return m < 0 ? 0 : m > 2 ? 2 : m; }   // 0 none, 1 an eighth, 2 an eighth and a quarter
+static bool quick_on(void) { return quick_mode() != 0; }
+// The quarter size copy of the whole picture, for zooms that are not past a quarter.
+typedef struct { uint32_t magic, key; uint16_t w, h, rw, rh; } rhdr_t;
+#define RMAGIC 0x31525721u
+static void r_path(const pc_t *e, char *out, size_t cap, bool tmp) { snprintf(out, cap, QDIR "/%08lx.%c", (unsigned long)e->key, tmp ? 'u' : 'r'); }
+static bool r_exists(const pc_t *e) { char p[64]; struct stat st; r_path(e, p, sizeof p, false); return stat(p, &st) == 0; }
+static bool r_load(pc_t *e) {   // into the entry's saved part, as a whole picture at one quarter
+    char p[64];
+    r_path(e, p, sizeof p, false);
+    FILE *f = fopen(p, "rb");
+    if (!f) return false;
+    rhdr_t h;
+    int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
+    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == RMAGIC && h.key == e->key && h.w == e->w && h.h == e->h && h.rw == rw / 4 && h.rh == rh / 4;
+    uint16_t *px = ok ? heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    ok = px && fread(px, 2, (size_t)(rw / 4) * (rh / 4), f) == (size_t)(rw / 4) * (rh / 4);
+    fclose(f);
+    if (!ok) { free(px); return false; }
+    free(e->win);
+    e->win = px; e->winw = rw / 4; e->winh = rh / 4; e->wind = 4; e->winx0 = e->winy0 = 0;
+    return true;
+}
+static void r_make(pc_t *e) {   // decodes the whole picture at a quarter and keeps it on the card
+    if (quick_mode() < 2 || r_exists(e)) return;
+    int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
+    uint16_t *px = heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!px) return;
+    if (jf_region(e->jf, 4, 0, 0, rw, rh, px)) {
+        char pt[64], pq[64];
+        r_path(e, pt, sizeof pt, true); r_path(e, pq, sizeof pq, false);
+        mkdir(QDIR, 0777);
+        FILE *f = fopen(pt, "wb");
+        if (f) {
+            rhdr_t h = {RMAGIC, e->key, (uint16_t)e->w, (uint16_t)e->h, (uint16_t)(rw / 4), (uint16_t)(rh / 4)};
+            size_t n = (size_t)(rw / 4) * (rh / 4);
+            bool ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(px, 2, n, f) == n;
+            fclose(f);
+            if (ok) { remove(pq); rename(pt, pq); } else remove(pt);
+        }
+    }
+    free(px);
+}
 static void q_path(const pc_t *e, char *out, size_t cap, bool tmp) { snprintf(out, cap, QDIR "/%08lx.%c", (unsigned long)e->key, tmp ? 't' : 'q'); }
 static bool q_exists(const pc_t *e) { char p[64]; struct stat st; q_path(e, p, sizeof p, false); return stat(p, &st) == 0; }
 static bool q_load(pc_t *e, uint16_t **px_out) {
@@ -424,6 +466,7 @@ static void save_unsaved(void) {   // quick copies of what the person looked at
         xSemaphoreGiveRecursive(pc_lock);
         if (!e) return;
         q_save(e);
+        r_make(e);
         xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
         e->making = 0;
         xSemaphoreGiveRecursive(pc_lock);
@@ -459,6 +502,7 @@ static void scan_folder(int gen) {
         xSemaphoreGiveRecursive(pc_lock);
         if (!have && pc_open(t, path)) {
             if (!q_exists(t) && pc_make_ov(t)) q_save(t);
+            r_make(t);
         }
         pc_drop(t);
         free(t);
@@ -852,6 +896,13 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
             if (r->px && !r->shared) free(r->px);
             r->px = cur->win; r->w = cur->winw; r->h = cur->winh; r->den = dt; r->x0 = cur->winx0; r->y0 = cur->winy0; r->shared = true;
             ESP_LOGI(TAG, "part %dx%d at 1/%d from the saved one", cur->winw * dt, cur->winh * dt, dt);
+            return r;
+        }
+        if (dt == 4 && quick_mode() == 2 && r->px && r->px == cur->win) { r->px = NULL; r->shared = false; }   // r_load replaces the saved part
+        if (dt == 4 && quick_mode() == 2 && r_load(cur) && lx >= 0 && ly >= 0 && hx < cur->winw * 4 && hy < cur->winh * 4) {   // the quarter size copy from the card
+            if (r->px && !r->shared) free(r->px);
+            r->px = cur->win; r->w = cur->winw; r->h = cur->winh; r->den = 4; r->x0 = r->y0 = 0; r->shared = true;
+            ESP_LOGI(TAG, "quarter size copy from the card");
             return r;
         }
         int mx = (int)(fmaxf(vw, vh) * 0.4f);   // room around
