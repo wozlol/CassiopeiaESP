@@ -526,26 +526,28 @@ static const char HEARTS_PAGE[] =
 "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Hearts</title>\n"
 "<style>body{font:18px system-ui,sans-serif;margin:16px;line-height:1.4}button{font:inherit;font-weight:600;padding:18px;border:0;border-radius:12px;background:#06c;color:#fff;width:100%;margin:10px 0}button:disabled{background:#8a8a8a}select{font:inherit;padding:8px}a{display:block;padding:6px 0;word-break:break-all}</style>\n"
 "<h2>Hearted pictures</h2><div>Size <select id=sz><option value=full>Full, as taken</option><option value=half>Half</option><option value=quarter>Quarter</option></select></div>\n"
-"<button id=go disabled>Looking...</button><div id=bt></div><p id=st></p><div id=ls></div>\n"
+"<button id=go disabled>Looking...</button><div id=bt></div><p id=st></p><div id=ls></div><p id=dg style=\"color:#888;font-size:13px\"></p>\n"
 "<script>var L=[],F=[],gen=0,mode='get',sz=document.getElementById('sz'),go=document.getElementById('go'),bt=document.getElementById('bt'),st=document.getElementById('st'),ls=document.getElementById('ls');\n"
 "function u(p){return '/hearts/get?s='+sz.value+'&p='+encodeURIComponent(p)}\n"
 "function nap(ms){return new Promise(function(k){setTimeout(k,ms)})}\n"
-"async function one(p){for(var t=0;t<4;t++){try{var r=await fetch(u(p));if(r.ok)return new File([await r.blob()],p.split('/').pop(),{type:'image/jpeg'})}catch(e){}await nap(1500)}throw new Error('x')}\n"
+"async function one(p){var why='';for(var t=0;t<4;t++){try{var r=await fetch(u(p));if(r.ok)return new File([await r.blob()],p.split('/').pop(),{type:'image/jpeg'});why='server said '+r.status}catch(e){why=e.name+' '+e.message}document.getElementById('dg').textContent='Trying again: '+why;await nap(1500)}throw new Error(why)}\n"
 "async function loadAll(){var my=++gen,next=0,done=0,bytes=0;F=new Array(L.length);bt.innerHTML='';go.style.display='block';go.disabled=true;st.textContent='Keep this page open until it says Save all.';\n"
 " go.textContent='Getting 0 of '+L.length;\n"
 " async function worker(){while(next<L.length&&my==gen){var i=next++;F[i]=await one(L[i]);done++;bytes+=F[i].size;if(my==gen)go.textContent='Getting '+done+' of '+L.length+' ('+Math.round(bytes/1048576)+' MB)'}}\n"
-" try{await Promise.all([worker(),worker()])}catch(e){if(my==gen)st.textContent='A picture would not load. Reload the page.';return}\n"
+" try{await Promise.all([worker(),worker()])}catch(e){if(my==gen){st.textContent='A picture would not load ('+e.message+'). Tap the button to try again.';mode='get';go.disabled=false;go.textContent='Try again'}return}\n"
 " if(my!=gen)return;mode='save';st.textContent='All of them are on your phone.';go.textContent='Save all '+L.length+' to Photos';go.disabled=false}\n"
 "function split(){go.style.display='none';bt.innerHTML='';st.textContent='That many at once was too much for the phone. Save them in groups:';\n"
 " for(var k=0;k<F.length;k+=10){(function(a,b){var x=document.createElement('button');x.textContent='Save '+(a+1)+' to '+b+' to Photos';x.onclick=async function(){try{await navigator.share({files:F.slice(a,b)});x.disabled=true;x.textContent='Saved '+(a+1)+' to '+b}catch(e){}};bt.appendChild(x)})(k,Math.min(F.length,k+10))}}\n"
 "go.onclick=async function(){if(mode=='get'){loadAll();return}try{await navigator.share({files:F});st.textContent='Done'}catch(e){if(e.name!='AbortError')split()}};\n"
 "function ready(){mode='get';bt.innerHTML='';go.style.display='block';if(!L.length){go.disabled=true;go.textContent='No hearted pictures';st.textContent='';return}go.disabled=false;go.textContent='Get all '+L.length+' pictures';st.textContent=L.length+' hearted pictures found'}\n"
+"document.getElementById('dg').textContent='secure page: '+(window.isSecureContext?'yes':'no')+', can share: '+((navigator.canShare&&navigator.canShare({files:[new File(['x'],'a.jpg',{type:'image/jpeg'})]}))?'yes':'no');\n"
 "fetch('/hearts/list').then(function(r){return r.json()}).then(function(j){L=j;\n"
 " var can=navigator.canShare&&navigator.canShare({files:[new File(['x'],'a.jpg',{type:'image/jpeg'})]});\n"
 " if(!can){go.style.display='none';st.textContent='This browser cannot share pictures from this page. Tap one to open it, then save it.';ls.innerHTML=L.map(function(p){return '<a href=\\\"'+u(p)+'\\\">'+p+'</a>'}).join('');return}\n"
 " ready()});sz.onchange=function(){gen++;ready()};</script>\n";
 static int share_sink(void *ctx, const uint8_t *d, size_t n) { return send_all(*(int *)ctx, d, n) ? 0 : 1; }
 static void api_hearts(int fd, const req_t *r) {
+    ESP_LOGI(TAG, "hearts request %s %s", r->path, r->query);
     if (!share_active()) { say(fd, 404, "not found"); return; }
     if (!strcmp(r->path, "/hearts")) { head(fd, 200, "text/html; charset=utf-8", (long)strlen(HEARTS_PAGE), ""); send_all(fd, HEARTS_PAGE, strlen(HEARTS_PAGE)); return; }
     if (!strcmp(r->path, "/hearts/list")) {
@@ -630,11 +632,11 @@ static void conn_task(void *arg) {
         t = esp_tls_init();
         esp_tls_cfg_server_t cfg = {.servercert_buf = (const unsigned char *)SHARE_CERT_PEM, .servercert_bytes = sizeof SHARE_CERT_PEM,
                                     .serverkey_buf = (const unsigned char *)SHARE_KEY_PEM, .serverkey_bytes = sizeof SHARE_KEY_PEM};
-        struct timeval tv = {15, 0};
+        struct timeval tv = {8, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         ok = t && esp_tls_server_session_create(&cfg, fd, t) == 0;
         if (ok && fd < TLS_MAX) tls_of[fd] = t; else ok = false;
-        if (!ok) ESP_LOGW(TAG, "the secure connection did not start");
+        if (!ok) ESP_LOGW(TAG, "the secure connection did not start"); else ESP_LOGI(TAG, "a secure connection started");
     }
     if (ok) handle(fd);
     net_boost(false);
@@ -707,7 +709,7 @@ static void supervisor(void *arg) {
                 bool secure = tls_fd >= 0 && FD_ISSET(tls_fd, &rf);
                 int c = accept(secure ? tls_fd : listen_fd, NULL, NULL);
                 if (c >= 0) {
-                    if (conns >= 4 || (secure && tls_conns >= 3) || c >= TLS_MAX) { close(c); }
+                    if (conns >= 4 || (secure && tls_conns >= 4) || c >= TLS_MAX) { close(c); }
                     else {
                         conns++;
                         if (secure) tls_conns++;
