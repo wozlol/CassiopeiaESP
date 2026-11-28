@@ -403,6 +403,8 @@ static const char VAULT_PAGE[] =
 "z.ondragover=function(e){e.preventDefault()};\n"
 "z.ondrop=function(e){e.preventDefault();function walk(en,p){if(en.isFile){en.file(function(file){add(file,p+en.name)})}else{var rd=en.createReader();rd.readEntries(function(es){es.forEach(function(c){walk(c,p+en.name+'/')})})}}for(var it of e.dataTransfer.items){var en=it.webkitGetAsEntry();if(en)walk(en,'')}};\n"
 "</script>\n";
+static volatile bool share_mode;
+void webadmin_share_mode(bool on) { share_mode = on; }
 static void api_hearts(int fd, const req_t *r);
 static void api_vault_put(int fd, const req_t *r, const char *lead, size_t lead_n);
 static void handle(int fd) {
@@ -429,6 +431,7 @@ static void handle(int fd) {
     if (!parse_req(buf, &r) || !host_ok(r.host)) { say(fd, 400, "bad request"); free(buf); return; }
     free(buf);
     url_decode(r.path);
+    if (share_mode && strncmp(r.path, "/hearts", 7)) { say(fd, 404, "not found"); return; }   // while sharing nothing else is reachable
     if (!strcmp(r.method, "GET") && (!strcmp(r.path, "/") || !strcmp(r.path, "/index.html"))) {
         head(fd, 200, "text/html; charset=utf-8", (long)(page_end - page_start - 1), "Content-Security-Policy: default-src 'self' 'unsafe-inline'\r\n");
         send_all(fd, page_start, (size_t)(page_end - page_start - 1));
@@ -457,7 +460,7 @@ static void handle(int fd) {
     // everything else needs the cookie, and a custom header on anything that is not a plain download
     char want[48];
     snprintf(want, sizeof want, "a11s=%s", token);
-    if (ask && !strstr(r.cookie, want)) { say(fd, 401, "login"); return; }   // with the code switched off, being able to reach the page is enough
+    if (ask && !share_mode && !strstr(r.cookie, want)) { say(fd, 401, "login"); return; }   // with the code switched off, being able to reach the page is enough
     bool plain_get = !strcmp(r.method, "GET") && (!strcmp(r.path, "/api/file") || !strncmp(r.path, "/hearts", 7) || !strcmp(r.path, "/vault"));
     if (!plain_get && !r.a11) { say(fd, 403, "forbidden"); return; }
     if (!sdcard_ok()) sdcard_mount();
@@ -591,7 +594,8 @@ static void supervisor(void *arg) {
         bool wifi = net_state() == NET_CONNECTED;
         uint32_t want_addr = 0;
         bool want = false;
-        if (!enabled) state_text = "Off";
+        if (share_mode) { want = true; want_addr = 0; }   // sharing hearts: any address, and only the hearts pages answer
+        else if (!enabled) state_text = "Off";
         else if (lan && wifi) { want = true; want_addr = 0; }
         else if (ts) { want = true; want_addr = inet_addr(ip); }
         else state_text = lan ? "Waiting for Wi-Fi" : "Waiting for Tailscale";

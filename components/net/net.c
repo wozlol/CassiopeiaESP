@@ -1,4 +1,6 @@
 #include "net.h"
+#include "esp_mac.h"
+#include "esp_random.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +91,31 @@ static void start_stack(void) {
     esp_wifi_start();
     started = true;
 }
+
+// ---- the handheld's own Wi-Fi, for sharing where there is no network. The name ends with part of the address of this unit, the password is new each time.
+static bool ap_on;
+bool net_ap_start(const char *prefix, char *ssid_out, size_t ns, char *pass_out, size_t np) {
+    start_stack();
+    static esp_netif_t *ap_netif;
+    if (!ap_netif) ap_netif = esp_netif_create_default_wifi_ap();
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    snprintf(ssid_out, ns, "%s-%02X%02X", prefix, mac[4], mac[5]);
+    static const char CH[] = "abcdefghjkmnpqrstuvwxyz23456789";
+    if (np < 9) return false;
+    for (int i = 0; i < 8; i++) pass_out[i] = CH[esp_random() % (sizeof CH - 1)];
+    pass_out[8] = 0;
+    wifi_config_t c = {0};
+    strlcpy((char *)c.ap.ssid, ssid_out, sizeof c.ap.ssid);
+    c.ap.ssid_len = (uint8_t)strlen(ssid_out);
+    strlcpy((char *)c.ap.password, pass_out, sizeof c.ap.password);
+    c.ap.channel = 1; c.ap.authmode = WIFI_AUTH_WPA2_PSK; c.ap.max_connection = 3;
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    ap_on = esp_wifi_set_config(WIFI_IF_AP, &c) == ESP_OK;
+    return ap_on;
+}
+void net_ap_stop(void) { if (ap_on) { esp_wifi_set_mode(WIFI_MODE_STA); ap_on = false; } }
+int net_ap_clients(void) { wifi_sta_list_t l; return ap_on && esp_wifi_ap_get_sta_list(&l) == ESP_OK ? l.num : 0; }
 
 // Starts the radio stack. The saved network is joined by net_unlock after the PIN, its password is sealed.
 void net_init(void) { start_stack(); }

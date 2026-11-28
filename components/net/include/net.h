@@ -1,6 +1,7 @@
 // Wi-Fi for the handheld. Settings are entered on the device and saved in NVS, nothing is compiled in.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -41,3 +42,8 @@ int net_discover(net_found_t *out, int max, int wait_ms);
 // Radio off for sleep, and back on again with the saved network.
 void net_sleep(void);
 void net_wake(void);
+
+// The handheld's own Wi-Fi network, for sharing where there is none. The name is prefix and four letters of this unit, the password is new each time.
+bool net_ap_start(const char *prefix, char *ssid_out, size_t ns, char *pass_out, size_t np);
+void net_ap_stop(void);
+int net_ap_clients(void);   // phones joined

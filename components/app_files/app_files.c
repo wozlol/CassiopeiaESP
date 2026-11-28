@@ -199,6 +199,34 @@ void files_set_receive_handler(const char *(*h)(bool on)) { receive_handler = h;
 void files_open_vault(void) { vault_start = true; }
 static bool in_vault(void) { return !strncmp(cwd, VAULT_MOUNT, strlen(VAULT_MOUNT)); }
 static void vault_begin(void) { vpw[0] = 0; vpwl = 0; vmsg[0] = 0; state = vault_exists() ? ST_VPW : ST_VNEW; }
+static void msg_show(const char *fmt, const char *a);
+static const char MAC_SCRIPT[] =
+"#!/bin/bash\n"
+"# Double click this on a Mac. It copies the hearted pictures of the folder it is in into the Downloads folder.\n"
+"cd \"$(dirname \"$0\")\" || exit 1\n"
+"if [ ! -f hearts.txt ]; then\n"
+"  echo \"No hearted pictures in this folder.\"\n"
+"  read -n 1 -s -r -p \"Press any key\"\n"
+"  exit 0\n"
+"fi\n"
+"n=0\n"
+"while IFS= read -r name; do\n"
+"  name=\"${name%$'\\r'}\"\n"
+"  if [ -n \"$name\" ] && [ -f \"$name\" ]; then\n"
+"    cp -p \"$name\" \"$HOME/Downloads/\" && n=$((n+1))\n"
+"  fi\n"
+"done < hearts.txt\n"
+"echo \"Copied $n pictures to your Downloads folder.\"\n"
+"open \"$HOME/Downloads\"\n"
+"read -n 1 -s -r -p \"Press any key to close\"\n";
+static void add_mac_script(void) {   // a small file for a Mac that copies this folder's hearted pictures into Downloads
+    char p[300];
+    snprintf(p, sizeof p, "%.255s/Send hearts to Downloads.command", cwd);
+    FILE *f = fopen(p, "wb");
+    bool ok = f && fwrite(MAC_SCRIPT, 1, sizeof MAC_SCRIPT - 1, f) == sizeof MAC_SCRIPT - 1;
+    if (f) fclose(f);
+    if (ok) msg_show("Added Send hearts to Downloads.command here. On a Mac, double click it.", NULL); else msg_show("Could not write it here.", NULL);
+}
 static popup_t pop;   // the menu of the file list
 #define POP_BACK 1000
 static void popup_open_list(void) {   // every key of the list that the line at the bottom has no room for
@@ -220,6 +248,7 @@ static void popup_open_list(void) {   // every key of the list that the line at 
     if (cut_path[0]) pop.items[n++] = (popup_item_t){"p", "Paste here", 'p'};
     pop.items[n++] = (popup_item_t){"n", "New folder", 'n'};
     pop.items[n++] = (popup_item_t){"c", "Camera folder", 'c'};
+    pop.items[n++] = (popup_item_t){"s", "Mac script here", 's'};
     pop.items[n++] = (popup_item_t){"e", "Eject card", 'e'};
     pop.items[n++] = (popup_item_t){"GUI", "Back", POP_BACK};
     pop.n = n;
@@ -680,6 +709,7 @@ static void key_list(uint16_t code) {
     else if (code == HID_ENTER && nents && ents[bsel].dir) { char p[400]; snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[bsel].name); browse(p); auto_thumbs(); }
     else if (c == 'v') thumbs_enter(nents ? bsel : -1);
     else if (c == 'm') popup_open_list();
+    else if (c == 's') add_mac_script();
     else if (c == 'c') camera_here();
     else if (code == HID_ENTER && nents && is_jpeg(ents[bsel].name)) {
         pic_idx = bsel;

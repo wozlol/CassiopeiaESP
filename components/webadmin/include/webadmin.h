@@ -16,3 +16,4 @@ void webadmin_new_code(void);
 // Where it can be reached now, one line each: the brand name, "http://100.x.y.z", the brand name with .local, "http://192.168.x.y". Returns the number of lines.
 int webadmin_addresses(char out[4][48]);
 const char *webadmin_state_text(void);     // for the screen: Off, Waiting for Tailscale, or Listening
+void webadmin_share_mode(bool on);   // true: listens on every address and answers only the hearts pages, used by Share hearts

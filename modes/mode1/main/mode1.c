@@ -16,6 +16,8 @@
 #include "app_files.h"
 #include "a11_font.h"
 #include "esp_heap_caps.h"
+#include "brand.h"
+#include "net.h"
 #include "qr.h"
 #include "share.h"
 #include "vault.h"
@@ -41,46 +43,70 @@ static void fb_text(uint16_t *fb, int x, int y, const char *s, uint16_t color) {
         for (int r = 0; r < f->h; r++) for (int c = 0; c < 8; c++) if (g[r] & (0x80 >> c) && x + c < 480 && y + r < 320) fb[(y + r) * 480 + x + c] = color;
     }
 }
-// Share hearts: the web tool serves the hearted pictures to a phone, and this screen shows the address as a QR code.
-static int share_screen(void) {
-    char lines[4][48], url[80] = "";
-    int n = webadmin_addresses(lines);
-    for (int i = 0; i < n; i++) if (!strncmp(lines[i], "http://192.", 11) || !strncmp(lines[i], "http://10.", 10) || !strncmp(lines[i], "http://172.", 11)) { snprintf(url, sizeof url, "%s/hearts", lines[i]); break; }
-    int count = share_scan();
+// Draws one screen of Share hearts: a QR code on the right and a few lines of text on the left.
+static void share_draw(const char *head, const char *l1, const char *l2, const char *l3, const char *code, const char *foot) {
     uint16_t *fb = heap_caps_calloc(480 * 320, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!fb) return 1;
-    fb_text(fb, 12, 8, "Share hearts", 0xFFFF);
-    char b[48];
-    snprintf(b, sizeof b, "%d hearted pictures", count);
-    fb_text(fb, 12, 28, b, 0xFFFF);
-    if (!url[0]) {
-        fb_text(fb, 12, 60, "No address on the home Wi-Fi.", 0xFFFF);
-        fb_text(fb, 12, 80, "Turn on Wi-Fi, then Web admin", 0xFFFF);
-        fb_text(fb, 12, 100, "and its Home Wi-Fi switch.", 0xFFFF);
-    } else {
+    if (!fb) return;
+    fb_text(fb, 12, 8, head, 0xFFFF);
+    fb_text(fb, 12, 40, l1, 0xFFFF);
+    fb_text(fb, 12, 62, l2, 0xFFFF);
+    fb_text(fb, 12, 84, l3, 0xFFFF);
+    if (code) {
         unsigned char m[QR_MAX_SIZE * QR_MAX_SIZE];
-        int s = qr_encode(url, m), scale = 280 / (s + 8);
+        int s = qr_encode(code, m), scale = 280 / (s + 8);
         for (int y = 0; y < (s + 8) * scale; y++) for (int x = 0; x < (s + 8) * scale; x++) {
             int mx = x / scale - 4, my = y / scale - 4;
             bool dark = mx >= 0 && my >= 0 && mx < s && my < s && m[my * s + mx];
-            if (20 + y < 320 && 20 + x < 480) fb[(20 + y) * 480 + 330 - (s + 8) * scale + x] = dark ? 0x0000 : 0xFFFF;
+            if (20 + y < 320 && 20 + x < 480) fb[(20 + y) * 480 + 470 - (s + 8) * scale + x] = dark ? 0x0000 : 0xFFFF;
         }
-        for (int i = 0, y = 70; i < (int)strlen(url); i += 19, y += 18) { char part[24]; snprintf(part, sizeof part, "%.19s", url + i); fb_text(fb, 12, y, part, 0xFFFF); }
-        fb_text(fb, 12, 250, "Phone on the same Wi-Fi.", 0xFFFF);
     }
-    fb_text(fb, 12, 290, "Esc stops sharing", 0xFFFF);
+    fb_text(fb, 12, 296, foot, 0xFFFF);
     display_raw(true);
     display_draw_pixels(0, 0, 480, 320, fb);
     free(fb);
-    share_set_active(url[0] != 0);
+}
+// Share hearts: the web tool serves the hearted pictures to a phone. On a Wi-Fi network both are on, the screen shows one QR code with the address.
+// Without one the handheld makes its own network and shows two codes in a row: the first joins it, the second opens the page.
+static int share_screen(void) {
+    int count = share_scan();
+    char b[48], ssid[24] = "", pass[12] = "", url[80] = "", join[80] = "";
+    bool own = net_state() != NET_CONNECTED || !net_ip()[0];   // no home or hotspot network, so its own
+    int step = 0;
+    share_set_active(true);
+    webadmin_share_mode(true);
+    snprintf(b, sizeof b, "%d hearted pictures", count);
     int result = 1;
+    int last = 0;
+    bool started = false;
     for (;;) {
         esp_task_wdt_reset();
+        if (own && !started) {
+            started = net_ap_start(BRAND_HOST, ssid, sizeof ssid, pass, sizeof pass);
+            snprintf(url, sizeof url, "http://192.168.4.1/hearts");
+            snprintf(join, sizeof join, "WIFI:T:WPA;S:%s;P:%s;;", ssid, pass);
+            step = 0;
+            last = 0;
+        }
+        if (own && step == 0 && net_ap_clients() > 0) { step = 1; last = 0; }   // a phone joined, on to the page
+        if (!own) snprintf(url, sizeof url, "http://%s/hearts", net_ip());
+        if (last == 0) {   // the screen is drawn again only when something changed
+            last = 1;
+            if (!own) share_draw("Share hearts", b, "Same Wi-Fi as the phone.", "Scan to open the page.", url, "Esc stops   w own Wi-Fi");
+            else if (!started) share_draw("Share hearts", b, "The Wi-Fi could not start.", "", NULL, "Esc stops");
+            else if (step == 0) { char l[40]; snprintf(l, sizeof l, "Name %s", ssid); share_draw("1 of 2  Join the Wi-Fi", b, l, "Scan, or Enter for 2.", join, "Enter next   Esc stops"); }
+            else share_draw("2 of 2  Open the page", b, "Scan to open it.", "", url, "Esc stops");
+        }
         a11_event_t ev;
         if (xQueueReceive(key_q, &ev, pdMS_TO_TICKS(200)) != pdTRUE || !ev.down) continue;
         if (ev.code == A11_KEY_OFF) { result = 2; break; }
         if (ev.code == 41 || ev.code == A11_HID_LEFT_GUI) break;
+        if (ev.code == 40 && own && step == 0) { step = 1; last = 0; }          // Enter: the second code
+        if (a11_hid_to_char(ev.code, false, false) == 'w' && net_state() == NET_CONNECTED) {   // switch between the network it is on and its own
+            own = !own; started = false; net_ap_stop(); step = 0; last = 0;
+        }
     }
+    net_ap_stop();
+    webadmin_share_mode(false);
     share_set_active(false);
     display_raw(false);
     return result;
