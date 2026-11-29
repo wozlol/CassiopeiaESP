@@ -446,7 +446,7 @@ static void draw(void) {
         const esp_partition_t *p = slot_by_name(SLOT_NAMES[i]);
         esp_app_desc_t d;
         char b[100];
-        if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) snprintf(b, sizeof b, "  [%d]  %s %s", i + 1, d.project_name, d.version);
+        if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) snprintf(b, sizeof b, "  [%d]  %s %s", i + 1, strcmp(d.project_name, "mode1") == 0 ? "Terminal" : d.project_name, d.version);
         else snprintf(b, sizeof b, "  [%d]  (empty)", i + 1);
         put(3 + i, 0, b, sel == i);
         if (sel == i) row_rev(3 + i);
@@ -500,11 +500,14 @@ static void ui_task(void *arg) {
     draw();
     for (;;) {
         a11_event_t ev;
-        if (xQueueReceive(q, &ev, portMAX_DELAY) != pdTRUE || !ev.down) continue;
-        if (ev.code == A11_KEY_BACKLIGHT) {   // steps the brightness down, and back to the top after the lowest, same as the other modes
+        static bool lctrl;
+        if (xQueueReceive(q, &ev, portMAX_DELAY) != pdTRUE) continue;
+        if (ev.code == A11_HID_LEFT_CTRL || ev.code == A11_HID_CAPS_LOCK) lctrl = ev.down;
+        if (!ev.down) continue;
+        if (ev.code == A11_KEY_BACKLIGHT) {   // the button steps brighter, Ctrl and the button steps dimmer, both loop round
             static const int LEVELS[] = {10, 25, 40, 60, 80, 100};
             int bl = settings_get("bl", 5);
-            bl = (bl <= 0 || bl > 5) ? 5 : bl - 1;
+            bl = lctrl ? ((bl <= 0 || bl > 5) ? 5 : bl - 1) : ((bl < 0 || bl >= 5) ? 0 : bl + 1);
             display_set_backlight(LEVELS[bl]);
             status_led_set_brightness(LEVELS[bl]);
             settings_set("bl", bl);

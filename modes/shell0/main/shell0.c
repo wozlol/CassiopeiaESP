@@ -39,7 +39,7 @@ void app_main(void) {
             esp_ota_set_boot_partition(esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL));
             esp_restart();
         }
-        if (ev.code == A11_KEY_BACKLIGHT) { bl = bl <= 20 ? 100 : bl - 20; display_set_backlight(bl); continue; }
+        if (ev.code == A11_KEY_BACKLIGHT) { bl = ctrl ? (bl <= 20 ? 100 : bl - 20) : (bl >= 100 ? 20 : bl + 20); display_set_backlight(bl); continue; }
         if (ctrl && (ev.code == 45 || ev.code == 46)) {   // minus, equals
             int idx = display_font_index() + (ev.code == 46 ? 1 : -1);
             if (idx < 0 || idx >= display_font_count()) continue;

@@ -827,7 +827,7 @@ static void handle_key(a11_event_t ev) {
     if (!ev.down) return;
     gui_tap = false;
     if (code == A11_KEY_OFF) { camera_note_place(true); quit_app = APP_SLEEP; return; }
-    if (code == A11_KEY_BACKLIGHT) { apply_brightness(bright_idx == 0 ? 5 : bright_idx - 1); return; }
+    if (code == A11_KEY_BACKLIGHT) { apply_brightness(ctrl ? (bright_idx == 0 ? 5 : bright_idx - 1) : (bright_idx == 5 ? 0 : bright_idx + 1)); return; }
     if (gui && code == HID_ESC) to_loader();
     if (ctrl && state != ST_PICTURE && (code == HID_MINUS || code == HID_EQUALS)) { apply_font(font_idx + (code == HID_EQUALS ? 1 : -1)); if (state == ST_LIST) browse(cwd); return; }
     switch (state) {

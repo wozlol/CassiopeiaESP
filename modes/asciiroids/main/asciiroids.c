@@ -871,6 +871,15 @@ static void fire(void) {
     }
 }
 
+static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
+static int bright_idx = 5;
+// Same as the other programs: the brightness key steps up, with Ctrl it steps down, and it goes round at both ends.
+static void apply_brightness(int idx) {
+    bright_idx = idx < 0 ? 5 : idx > 5 ? 0 : idx;
+    display_set_backlight(BRIGHT[bright_idx]);
+    settings_set("bl", bright_idx);
+}
+
 static void do_power_off(void) {
     display_sleep(true);
     if (!a11_keys_prepare_sleep()) { display_sleep(false); return; }
@@ -887,6 +896,7 @@ static void start_play(void) {
 static void handle_key(a11_event_t ev) {
     if (!ev.down) return;
     if (ev.code == A11_KEY_OFF) { do_power_off(); return; }
+    if (ev.code == A11_KEY_BACKLIGHT) { apply_brightness(a11_keys_down(A11_HID_LEFT_CTRL) ? bright_idx - 1 : bright_idx + 1); return; }
     if (ev.code == A11_HID_ESCAPE && !a11_keys_down(A11_HID_LEFT_GUI)) {
         if (!app_switch("mode1")) launcher_guard_go_loader();
         return;
@@ -918,9 +928,9 @@ void app_main(void) {
     esp_register_freertos_idle_hook_for_cpu(idle_hook1, 1);
     xTaskCreate(monitor_task, "mon", 3072, NULL, 7, NULL);
     settings_init();
-    static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
     int bi = settings_get("bl", 5);
-    display_set_backlight(BRIGHT[bi < 0 || bi > 5 ? 5 : bi]);
+    bright_idx = bi < 0 || bi > 5 ? 5 : bi;
+    display_set_backlight(BRIGHT[bright_idx]);
     display_set_font(0, &cols, &rows);
     display_cell_size(&cell_w, &cell_h);
     float focPx = (rows * cell_h / 2.0f) / tanf(35.0f * PI_F / 180.0f);

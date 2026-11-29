@@ -2257,7 +2257,7 @@ static bool cm_key(uint16_t code) {
 // Keys when no screen is open: scrolling, selecting, the clipboard keys and the session switch keys.
 static bool hotkeys(uint16_t code) {
     bool arrow = code >= HID_RIGHT && code <= HID_UP;
-    if (code == A11_KEY_BACKLIGHT) { bright_idx = bright_idx == 0 ? N_BRIGHT - 1 : bright_idx - 1; apply_brightness(); return true; }
+    if (code == A11_KEY_BACKLIGHT) { bright_idx = ctrl ? (bright_idx == 0 ? N_BRIGHT - 1 : bright_idx - 1) : (bright_idx == N_BRIGHT - 1 ? 0 : bright_idx + 1); apply_brightness(); return true; }
     if (ctrl && (code == HID_MINUS || code == HID_EQUALS)) { apply_font(font_idx + (code == HID_EQUALS ? 1 : -1)); return true; }
     if (alt && !ctrl && code == 17) { hop_next(); redraw(); return true; }   // Alt N, the next computer
     if (alt && !ctrl && code == 11) {   // Alt H, read the history of this session
@@ -2340,6 +2340,7 @@ bool ui_handle(a11_event_t *evp) {
     if (ev.down) gui_tap = false;
     if (ev.down && code == A11_HID_CAPS_LOCK) { set_caps(!caps); return state != UI_OFF; }
     if (!ev.down) return state != UI_OFF;
+    if (state == UI_LOCK && code == A11_KEY_BACKLIGHT) { bright_idx = ctrl ? (bright_idx == 0 ? N_BRIGHT - 1 : bright_idx - 1) : (bright_idx == N_BRIGHT - 1 ? 0 : bright_idx + 1); apply_brightness(); redraw(); return true; }   // the brightness button works on the PIN screen too
     if (state == UI_LOCK) {
         // The Library and the loader are open from the PIN screen. The Library holds no keys, and the loader is open to anyone who holds the unit.
         if (code == A11_HID_ESCAPE) { app_switch("library"); return true; }   // Esc on the PIN screen goes right to the Library
@@ -2361,7 +2362,7 @@ bool ui_handle(a11_event_t *evp) {
     }
     // The brightness button works in every menu too, not only in the terminal. The menu row shows the new level.
     if (state != UI_OFF && state != UI_SEC_CAPTURE && code == A11_KEY_BACKLIGHT) {
-        bright_idx = bright_idx == 0 ? N_BRIGHT - 1 : bright_idx - 1;
+        bright_idx = ctrl ? (bright_idx == 0 ? N_BRIGHT - 1 : bright_idx - 1) : (bright_idx == N_BRIGHT - 1 ? 0 : bright_idx + 1);
         apply_brightness();
         redraw();
         return true;
