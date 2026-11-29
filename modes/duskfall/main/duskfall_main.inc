@@ -1,0 +1,246 @@
+// Start up and the two loops for the cyberdeck, and a test run for a computer. Included by duskfall.c.
+// The rules task runs 100 times a second and takes every key the moment it arrives. The main task draws, about 30 times a second.
+
+#ifndef HOST
+
+static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
+static int bright_idx = 5;
+// Same as the other programs: the brightness key steps up, with Ctrl it steps down, and it goes round at both ends.
+static void apply_brightness(int idx) {
+    bright_idx = idx < 0 ? 5 : idx > 5 ? 0 : idx;
+    display_set_backlight(BRIGHT[bright_idx]);
+    settings_set("bl", bright_idx);
+}
+static void do_power_off(void) {
+    display_sleep(true);
+    if (!a11_keys_prepare_sleep()) { display_sleep(false); return; }
+    display_power_off();
+    a11_keys_deep_sleep();
+}
+static void emit_rect(int x, int y, int w, int h, uint16_t *buf) { display_draw_pixels(x, y, w, h, buf); }
+static void platform_exit(void) {
+    if (!app_switch("mode1")) launcher_guard_go_loader();
+}
+
+static QueueHandle_t keyq;
+static void rules_task(void *arg) {
+    (void)arg;
+    int64_t last = esp_timer_get_time();
+    for (;;) {
+        a11_event_t ev;
+        while (xQueueReceive(keyq, &ev, 0) == pdTRUE) {
+            if (ev.down && ev.code == A11_KEY_OFF) { do_power_off(); continue; }
+            if (ev.down && ev.code == A11_KEY_BACKLIGHT) { apply_brightness(a11_keys_down(A11_HID_LEFT_CTRL) ? bright_idx - 1 : bright_idx + 1); continue; }
+            if (ev.code == A11_HID_ESCAPE && a11_keys_down(A11_HID_LEFT_GUI)) continue;   // GUI and Esc held goes to the loader, handled elsewhere
+            if (ev.code >= 0xF000) continue;
+            LOCK();
+            game_key(ev.code, ev.down);
+            UNLOCK();
+        }
+        int64_t now = esp_timer_get_time();
+        float dt = (now - last) / 1e6f;
+        last = now;
+        if (dt > 0.05f) dt = 0.05f;
+        LOCK();
+        game_update(dt);
+        UNLOCK();
+        vTaskDelay(1);
+    }
+}
+
+void app_main(void) {
+    esp_reset_reason_t why = esp_reset_reason();
+    ESP_LOGI(TAG, "reset reason %d", (int)why);
+    launcher_guard_start();
+    display_init();
+    settings_init();
+    int bi = settings_get("bl", 5);
+    bright_idx = bi < 0 || bi > 5 ? 5 : bi;
+    display_set_backlight(BRIGHT[bright_idx]);
+    scene_map = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!scene_map) scene_map = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_8BIT);
+    bg_cache = heap_caps_malloc((size_t)SW * SH * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!bg_cache) bg_cache = heap_caps_malloc((size_t)SW * SH * 2, MALLOC_CAP_8BIT);
+    bb = heap_caps_malloc((size_t)SW * BH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    sendbuf = heap_caps_malloc((size_t)SW * BH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    gmx = xSemaphoreCreateMutex();
+    if (!scene_map || !bg_cache || !bb || !sendbuf || !gmx) { ESP_LOGE(TAG, "no memory for the picture"); launcher_guard_go_loader(); return; }
+    shapes_init();
+    glow_init();
+    blocks_init();
+    dict_init(words_start);
+    rng ^= (uint32_t)esp_timer_get_time();
+    bw_next = settings_get("df_w", 4); if (bw_next < MINW || bw_next > MAXW) bw_next = 4;
+    bw = bw_next;
+    word_idx = settings_get("df_wl", 2); if (word_idx < 0 || word_idx > 3) word_idx = 2;
+    hiscore = settings_get("df_hi", 0);
+    layout();
+    moon_phase = frand();
+    gen_scene(rnd32());
+    new_day_time();
+    flies_reset();
+    display_raw(true);
+    keyq = xQueueCreate(32, sizeof(a11_event_t));
+    a11_keys_start(keyq);
+    xTaskCreatePinnedToCore(rules_task, "duskrules", 6144, NULL, 6, NULL, 1);
+    ESP_LOGI(TAG, "ready, %d shapes, %lu free bytes", nshapes, (unsigned long)esp_get_free_heap_size());
+    int64_t last = esp_timer_get_time(), fps_t = last;
+    float anim_t = 0;
+    int frames = 0;
+    uint32_t sent_us = 0;
+    for (;;) {
+        int64_t now = esp_timer_get_time();
+        float dt = (now - last) / 1e6f;
+        last = now;
+        if (dt > 0.1f) dt = 0.1f;
+        anim_t += dt;
+        LOCK();
+        sim_effects(dt);
+        snap_take();
+        UNLOCK();
+        render_frame(anim_t);
+        frames++;
+        int64_t end = esp_timer_get_time();
+        sent_us += (uint32_t)(end - now);
+        if (end - fps_t > 10000000) { ESP_LOGI(TAG, "fps %.1f, %lu ms a frame", frames * 1e6f / (end - fps_t), (unsigned long)(sent_us / (uint32_t)frames / 1000)); frames = 0; sent_us = 0; fps_t = end; }
+        int64_t spent = end - now;
+        vTaskDelay(spent < 28000 ? pdMS_TO_TICKS((28000 - spent) / 1000) + 1 : 1);   // about 30 frames a second, and the rules task always gets its turn
+    }
+}
+
+#else   // ------------------------------------------------------------ test run on a computer, writes pictures
+
+static uint16_t *host_panel, *host_ref;
+static long host_bytes;
+static void emit_rect(int x, int y, int w, int h, uint16_t *buf) {
+    for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) host_panel[(y + r) * SW + x + c] = __builtin_bswap16(buf[r * w + c]);
+    host_bytes += (long)w * h * 2;
+}
+static void platform_exit(void) {}
+static void save_ppm(const char *dir, const char *name, const uint16_t *fb) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
+    FILE *f = fopen(path, "wb");
+    fprintf(f, "P6\n%d %d\n255\n", SW, SH);
+    for (int i = 0; i < SW * SH; i++) {
+        uint16_t p = fb[i];
+        uint8_t px[3] = {(uint8_t)(((p >> 11) & 31) * 255 / 31), (uint8_t)(((p >> 5) & 63) * 255 / 63), (uint8_t)((p & 31) * 255 / 31)};
+        fwrite(px, 1, 3, f);
+    }
+    fclose(f);
+}
+static void bot_place(void) {
+    const Shape *s = &shapes[cur.shape];
+    int best = -1000000, br = cur.rot, bxp = cur.px, bgy = cur.py;
+    for (int r = 0; r < 4; r++) for (int x = 0; x + s->w[r] <= bw; x++) {
+        if (!fits(&cur, r, x, cur.py)) continue;
+        int gy = cur.py;
+        while (fits(&cur, r, x, gy + 1)) gy++;
+        bool occ[BROWS][MAXW];
+        for (int y = 0; y < BROWS; y++) for (int xx = 0; xx < bw; xx++) occ[y][xx] = board[y][xx].ch != 0;
+        for (int i = 0; i < s->n; i++) occ[gy + s->c[r][i].y][x + s->c[r][i].x] = true;
+        int full = 0, holes = 0, agg = 0;
+        for (int y = 0; y < BROWS; y++) { bool f = true; for (int xx = 0; xx < bw; xx++) f &= occ[y][xx]; full += f; }
+        for (int xx = 0; xx < bw; xx++) { bool seen = false; for (int y = 0; y < BROWS; y++) { if (occ[y][xx]) { if (!seen) agg += BROWS - y; seen = true; } else if (seen) holes++; } }
+        int sc = full * 60 - holes * 14 - agg + irange(0, 3);
+        if (sc > best) { best = sc; br = r; bxp = x; bgy = gy; }
+    }
+    cur.rot = (uint8_t)br; cur.px = (int8_t)bxp; cur.py = (int8_t)bgy; lock_t = 10;
+}
+static float tsim;
+static int mismatches;
+static long steady_bytes, steady_frames, wide_frames;
+// One frame: the rules run three steps of 1/100 s, the picture is drawn, and the result is checked against a complete redraw.
+static void step_frame(bool bot, bool check, const char *dir, const char *snap) {
+    for (int i = 0; i < 3; i++) {
+        if (state == ST_PLAY && bot && phase == PH_DROP && !cur.bomb && cur.py <= 1) bot_place();
+        else if (state == ST_PLAY && bot && phase == PH_DROP && cur.bomb && cur.py <= 1) { cur.px = (int8_t)irange(0, bw - 1); cur.py = BROWS - 1; while (cur.py > 0 && !fits(&cur, cur.rot, cur.px, cur.py)) cur.py--; lock_t = 10; }
+        game_update(0.01f);
+    }
+    tsim += 0.03f;
+    sim_effects(0.03f);
+    snap_take();
+    long before = host_bytes;
+    render_frame(tsim);
+    if (state == ST_PLAY && scene_state == 0 && check) { steady_bytes += host_bytes - before; steady_frames++; if (host_bytes - before > 200000) wide_frames++; }
+    if (check) {   // draw every band whole from the same copy and compare with what the partial sends produced
+        for (int b = 0; b < NBANDS; b++) {
+            compose_span(b, 0, SW, tsim, NULL);
+            memcpy(&host_ref[b * BH * SW], bb, (size_t)SW * BH * 2);
+        }
+        int bad = 0, x0 = SW, y0 = SH, x1 = -1, y1 = -1;
+        for (int i = 0; i < SW * SH; i++) if (host_panel[i] != host_ref[i]) { int x = i % SW, y = i / SW; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; bad++; }
+        if (bad) { mismatches++; if (mismatches == 1) { save_ppm(dir, "mis_panel", host_panel); save_ppm(dir, "mis_ref", host_ref); }
+            if (mismatches <= 6) printf("MISMATCH %d pixels in %d,%d to %d,%d (state %d phase %d, lvl_t %.2f banner_t %.2f fx %.2f %.2f %.2f)\n", bad, x0, y0, x1, y1, state, phase, lvl_t, banner_t, fx_l, fx_r, fx_d); }
+    }
+    if (snap) save_ppm(dir, snap, host_panel);
+}
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: %s words.bin outdir [width] [seed] [frames]\n", argv[0]); return 1; }
+    FILE *wf = fopen(argv[1], "rb");
+    if (!wf) return 1;
+    fseek(wf, 0, SEEK_END); long n = ftell(wf); fseek(wf, 0, SEEK_SET);
+    uint8_t *wd = malloc((size_t)n);
+    if (fread(wd, 1, (size_t)n, wf) != (size_t)n) return 1;
+    fclose(wf);
+    dict_init(wd);
+    bw_next = bw = argc > 3 ? atoi(argv[3]) : 4;
+    rng ^= argc > 4 ? (uint32_t)atoi(argv[4]) * 2654435761u : 1;
+    int total = argc > 5 ? atoi(argv[5]) : 1500;
+    host_panel = calloc((size_t)SW * SH, 2); host_ref = calloc((size_t)SW * SH, 2);
+    scene_map = malloc((size_t)SW * SH); bg_cache = malloc((size_t)SW * SH * 2);
+    bb = malloc((size_t)SW * BH * 2); sendbuf = malloc((size_t)SW * BH * 2);
+    shapes_init(); glow_init(); blocks_init();
+    printf("shapes %d (1:%d 2:%d 3:%d 4:%d 5:%d 6:%d)\n", nshapes, nby[1], nby[2], nby[3], nby[4], nby[5], nby[6]);
+    layout();
+    moon_phase = 0.3f;
+    gen_scene(rnd32()); new_day_time(); flies_reset();
+    printf("scene: %s\n", scene_name);
+    for (int i = 0; i < 40; i++) step_frame(false, i > 3, argv[2], i == 39 ? "title" : NULL);
+    // key tests: the title menu, then play with left held, a turn, down held
+    game_key(K_ENTER, true); game_key(K_ENTER, false);
+    for (int i = 0; i < 20; i++) step_frame(false, true, argv[2], NULL);
+    game_key(K_LEFT, true);
+    for (int i = 0; i < 8; i++) step_frame(false, true, argv[2], i == 5 ? "keyleft" : NULL);
+    game_key(K_LEFT, false); game_key(K_UP, true); game_key(K_UP, false);
+    for (int i = 0; i < 6; i++) step_frame(false, true, argv[2], NULL);
+    game_key(K_DOWN, true);
+    for (int i = 0; i < 10; i++) step_frame(false, true, argv[2], i == 6 ? "keydown" : NULL);
+    game_key(K_DOWN, false);
+    game_key(K_SPACE, true); game_key(K_SPACE, false);
+    for (int i = 0; i < 4; i++) step_frame(false, true, argv[2], i == 3 ? "pause" : NULL);
+    game_key(K_SPACE, true); game_key(K_SPACE, false);
+    game_key(K_ESC, true); game_key(K_ESC, false);
+    for (int i = 0; i < 4; i++) step_frame(false, true, argv[2], i == 3 ? "menu" : NULL);
+    game_key(K_DOWN, true); game_key(K_DOWN, false); game_key(K_RIGHT, true); game_key(K_RIGHT, false);
+    for (int i = 0; i < 3; i++) step_frame(false, true, argv[2], NULL);
+    game_key(K_ESC, true); game_key(K_ESC, false);
+    { game_reset(); level = 1; for (int i = 0; i < 140; i++) step_frame(false, true, argv[2], NULL); long b0 = host_bytes; for (int i = 0; i < 60; i++) step_frame(false, true, argv[2], i == 30 ? "falling" : NULL); printf("a piece falling, nothing else: %.1f KB a frame\n", (host_bytes - b0) / 1024.0 / 60); }
+    int shot = 0, flashshots = 0, over_shot = 0;
+    long bytes0 = host_bytes;
+    for (int f = 0; f < total; f++) {
+        if (f == 900) { cleared_events += 6; level_up_check(); }
+        step_frame(true, true, argv[2], NULL);
+        if (state == ST_OVER) { if (!over_shot) { step_frame(false, true, argv[2], "over"); over_shot = 1; } game_key(K_ENTER, true); game_key(K_ENTER, false); }
+        if (phase == PH_FLASH && phase_t > 0.3f && phase_t < 0.4f && flashshots < 2) { char nm[32]; snprintf(nm, sizeof nm, "flash%d", flashshots++); save_ppm(argv[2], nm, host_panel); }
+        if (f % 300 == 299) { char nm[32]; snprintf(nm, sizeof nm, "play%02d", shot++); save_ppm(argv[2], nm, host_panel); }
+    }
+    printf("steady play: %.1f KB a frame over %ld frames (%ld frames over 200 KB)\n", steady_bytes / 1024.0 / (steady_frames ? steady_frames : 1), steady_frames, wide_frames);
+    printf("play: %d frames, %.1f KB sent a frame (a whole screen is 300 KB), mismatches %d, level %d score %ld lines %d words %d\n", total, (host_bytes - bytes0) / 1024.0 / total, mismatches, level, (long)score, lines_total, words_total);
+    // a gallery of the climates and seasons
+    game_reset();
+    static const float HRS[] = {0.5f, 5.3f, 7.5f, 12, 18.2f, 19.6f, 22, 3.8f, 17.5f, 20.5f};
+    for (int g = 0; g < 10; g++) {
+        dbg_biome = g; dbg_season = g % 4;
+        gen_scene((uint32_t)(g * 7919 + 13));
+        hours = HRS[g]; scene_fade = 1; scene_state = 0; level = 1; lvl_t = 0;
+        moon_u = 0.3f + 0.05f * g;
+        force_full = true;
+        for (int i = 0; i < 10; i++) step_frame(false, false, argv[2], NULL);
+        char nm[32]; snprintf(nm, sizeof nm, "land%d", g);
+        save_ppm(argv[2], nm, host_panel);
+        printf("land%d %s, hour %.1f, phase %.2f, aurora %d, clouds %d, flies %d, weather %d\n", g, scene_name, hours, moon_phase, aurora_on, ncloud, nfly, wx_kind);
+    }
+    return 0;
+}
+#endif

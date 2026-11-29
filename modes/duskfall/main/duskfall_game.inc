@@ -1,0 +1,414 @@
+// The rules of Duskfall and what the keys do. Included by duskfall.c. Everything here runs in the rules task.
+
+static void platform_exit(void);
+static void game_over(void);
+static void start_clear(bool bomb);
+
+static float fall_interval(void) {
+    float iv = 1.15f * powf(0.88f, (float)(level - 1));
+    return iv < 0.3f ? 0.3f : iv;
+}
+static void layout(void) {
+    bx0 = (SW - bw * CELL) / 2; bx1 = bx0 + bw * CELL;
+    by0 = BOARD_Y0; by1 = by0 + BROWS * CELL;
+}
+static bool fits(const Piece *p, int rot, int px, int py) {
+    const Shape *s = &shapes[p->shape];
+    for (int i = 0; i < s->n; i++) {
+        int x = px + s->c[rot][i].x, y = py + s->c[rot][i].y;
+        if (x < 0 || x >= bw || y < 0 || y >= BROWS || board[y][x].ch) return false;
+    }
+    return true;
+}
+static bool is_line_shape(int shape, bool *horizontal) {
+    const Shape *s = &shapes[shape];
+    if (s->n < 3) return false;
+    if (s->w[0] == s->n && s->h[0] == 1) { *horizontal = true; return true; }
+    if (s->h[0] == s->n && s->w[0] == 1) { *horizontal = false; return true; }
+    return false;
+}
+static void make_piece(Piece *p) {
+    memset(p, 0, sizeof *p);
+    p->hue = (uint8_t)irange(0, NHUE - 1);
+    if (since_bomb > 9 && irange(0, 99) < 4) {   // rare bomb, a single block that blows up where it lands
+        p->shape = (uint8_t)by_size[1][0]; p->bomb = true; since_bomb = 0;
+        return;
+    }
+    since_bomb++;
+    static const uint8_t WT[3][7] = {{0, 6, 12, 26, 34, 16, 6}, {0, 3, 8, 18, 30, 26, 15}, {0, 2, 5, 14, 28, 30, 21}};
+    const uint8_t *w = WT[bw <= 5 ? 0 : bw >= 10 ? 2 : 1];
+    int t = irange(0, 99), n = 1;
+    for (; n < 6; n++) { t -= w[n]; if (t < 0) break; }
+    p->shape = (uint8_t)by_size[n][irange(0, nby[n] - 1)];
+    const Shape *s = &shapes[p->shape];
+    bool horiz = true, line = is_line_shape(p->shape, &horiz);
+    bool wordy = line && irange(0, 99) < 28 && random_word(s->n, p->letters);
+    if (!wordy) for (int i = 0; i < s->n; i++) p->letters[i] = pick_letter();
+    int ok[4], nok = 0;
+    for (int r = 0; r < 4; r++) {
+        if (s->w[r] > bw) continue;
+        if (wordy && !(r == 0 || (horiz && r == 1) || (!horiz && r == 3))) continue;   // the word keeps reading forwards
+        ok[nok++] = r;
+    }
+    p->rot = (uint8_t)(nok ? ok[irange(0, nok - 1)] : 0);
+}
+static void place_at_spawn(Piece *p) {
+    const Shape *s = &shapes[p->shape];
+    p->px = (int8_t)((bw - s->w[p->rot]) / 2);
+    p->py = 0;
+}
+
+static void queue_fill(void) { for (int i = 0; i < 3; i++) make_piece(&nextq[i]); }
+static bool grounded(void) { return !fits(&cur, cur.rot, cur.px, cur.py + 1); }
+static void touch_lock(void) { if (lock_resets < 12 && grounded()) { lock_t = 0; lock_resets++; } }
+static bool try_move(int dx) {
+    if (!fits(&cur, cur.rot, cur.px + dx, cur.py)) return false;
+    cur.px = (int8_t)(cur.px + dx);
+    slide_x = clampf(slide_x - dx * CELL, -1.6f * CELL, 1.6f * CELL);   // the piece glides into the new place
+    touch_lock();
+    return true;
+}
+static bool try_rotate(int dir) {
+    const Shape *s = &shapes[cur.shape];
+    int nr = (cur.rot + (dir > 0 ? 1 : 3)) & 3;
+    int nx = cur.px + ((int)s->w[cur.rot] - (int)s->w[nr]) / 2, ny = cur.py + ((int)s->h[cur.rot] - (int)s->h[nr]) / 2;
+    static const int8_t KX[] = {0, -1, 1, -2, 2}, KY[] = {0, -1};
+    for (int ky = 0; ky < 2; ky++) for (int kx = 0; kx < 5; kx++) {
+        if (fits(&cur, nr, nx + KX[kx], ny + KY[ky])) {
+            cur.rot = (uint8_t)nr; cur.px = (int8_t)(nx + KX[kx]); cur.py = (int8_t)(ny + KY[ky]);
+            rot_flash = 1.0f;
+            touch_lock();
+            return true;
+        }
+    }
+    return false;
+}
+
+static void spawn_next(void) {
+    cur = nextq[0]; nextq[0] = nextq[1]; nextq[1] = nextq[2];
+    make_piece(&nextq[2]);
+    place_at_spawn(&cur);
+    fall_t = 0; lock_t = 0; lock_resets = 0; slide_x = 0;   // a held side key keeps its charge from the last piece
+    phase = PH_DROP;
+    if (!fits(&cur, cur.rot, cur.px, cur.py)) { game_over(); return; }
+    if (irs_pending) { try_rotate(irs_pending); irs_pending = 0; }   // a turn pressed while the last piece was clearing
+}
+static void game_reset(void) {
+    bw = bw_next;
+    layout();
+    memset(board, 0, sizeof board);
+    memset(mark, 0, sizeof mark);
+    memset(row_flash, 0, sizeof row_flash);
+    level = 1; lines_total = words_total = cleared_events = 0; score = 0; chain = 0; since_bomb = 0;
+    banner_t = 0; irs_pending = 0; soft_block = held_down;
+    queue_fill();
+    state = ST_PLAY;
+    spawn_next();
+    snprintf(lvl_text, sizeof lvl_text, "LEVEL 1  %s", scene_name);
+    lvl_t = 4.0f;
+}
+static void game_over(void) {
+    state = ST_OVER; over_t = 0;
+    if (score > hiscore) { hiscore = score; settings_set("df_hi", hiscore); }
+    for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) if (board[y][x].ch) {   // the blocks let go as fireflies
+        const uint8_t *c = HUES[board[y][x].hue];
+        part_add((float)(bx0 + x * CELL + CELL / 2), (float)(by0 + y * CELL + CELL / 2), frange(-10, 10), frange(-22, -6), frange(3.5f, 6.0f), 1, c[0], c[1], c[2]);
+    }
+    fly_excite = 1.0f;
+}
+
+// Looks across every row and down every column for words, marks their blocks, remembers the words for the banner.
+static int scan_words(void) {
+    int minlen = WORD_MIN[word_idx], found = 0;
+    word_n = 0;
+    if (!minlen) return 0;
+    for (int dir = 0; dir < 2; dir++) {   // 0 rows read left to right, 1 columns read top to bottom
+        int outer = dir ? bw : BROWS, inner = dir ? BROWS : bw;
+        for (int o = 0; o < outer; o++) {
+            int i = 0;
+            while (i < inner) {
+                int y = dir ? i : o, x = dir ? o : i;
+                if (!board[y][x].ch) { i++; continue; }
+                int e = i;
+                while (e < inner && board[dir ? e : o][dir ? o : e].ch) e++;
+                uint8_t buf[16];
+                int len = e - i;
+                for (int k = 0; k < len; k++) buf[k] = board[dir ? i + k : o][dir ? o : i + k].ch;
+                int pos = 0;
+                while (pos < len) {
+                    int best = 0, maxl = len - pos > 8 ? 8 : len - pos;
+                    for (int l = maxl; l >= minlen; l--) if (is_word(buf + pos, l)) { best = l; break; }
+                    if (!best) { pos++; continue; }
+                    for (int k = 0; k < best; k++) mark[dir ? i + pos + k : o][dir ? o : i + pos + k] = true;
+                    if (word_n < 12) { memcpy(word_buf[word_n], buf + pos, (size_t)best); word_buf[word_n][best] = 0; word_n++; }
+                    found++;
+                    pos += best;
+                }
+                i = e;
+            }
+        }
+    }
+    return found;
+}
+
+static void level_up_check(void) {
+    int nl = 1 + cleared_events / 6;
+    if (nl > level && scene_state == 0) {
+        level = nl;
+        scene_state = 1;
+        lvl_pending = true;
+    }
+}
+
+static void start_clear(bool bomb) {
+    memset(mark, 0, sizeof mark);
+    int lines = 0, nmark = 0;
+    if (bomb) {
+        for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+            int x = pending_bomb_x + dx, y = pending_bomb_y + dy;
+            if (dx * dx + dy * dy > 5 || x < 0 || x >= bw || y < 0 || y >= BROWS || !board[y][x].ch) continue;
+            mark[y][x] = true;
+        }
+    }
+    for (int y = 0; y < BROWS; y++) {
+        bool full = true;
+        for (int x = 0; x < bw && full; x++) full = board[y][x].ch != 0;
+        if (!full) continue;
+        lines++;
+        for (int x = 0; x < bw; x++) mark[y][x] = true;
+        row_flash[y] = 1.0f;
+    }
+    int words = scan_words();
+    for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) if (mark[y][x]) nmark++;
+    if (!nmark && !bomb) {
+        chain = 0;
+        phase = PH_WAIT; phase_t = 0.12f;
+        return;
+    }
+    float mult = 1.0f + 0.5f * chain;
+    static const int LINE_PTS[7] = {0, 100, 300, 500, 800, 1200, 1600};
+    int pts = LINE_PTS[lines > 6 ? 6 : lines];
+    int wpts = 0, longest = 0;
+    for (int i = 0; i < word_n; i++) {
+        int l = (int)strlen((const char *)word_buf[i]);
+        wpts += 10 * l * l;
+        if (l >= longest) { longest = l; snprintf(banner, sizeof banner, "%s", (const char *)word_buf[i]); }
+    }
+    pts += wpts + (bomb ? 15 * nmark : 0);
+    pts = (int)(pts * level * mult);
+    score += pts;
+    banner_pts = pts;
+    if (word_n) { banner_t = banner_life = 2.2f; }
+    else if (lines > 1 || chain > 0 || bomb) {   // no word, say what happened
+        static const char *LN[] = {"", "", "DOUBLE", "TRIPLE", "QUAD", "FIVE", "SIX"};
+        snprintf(banner, sizeof banner, "%s", bomb ? "BOOM" : lines > 1 ? LN[lines > 6 ? 6 : lines] : "CHAIN");
+        banner_t = banner_life = 1.6f;
+    }
+    lines_total += lines; words_total += words;
+    cleared_events += lines + words + (bomb ? 1 : 0);
+    level_up_check();
+    if (bomb) {
+        float cx = (float)(bx0 + pending_bomb_x * CELL + CELL / 2), cy = (float)(by0 + pending_bomb_y * CELL + CELL / 2);
+        for (int i = 0; i < 4; i++) if (rings[i].life <= 0) { rings[i] = (typeof(rings[0])){cx, cy, 6, 190, 0, 0.7f}; break; }
+        for (int i = 0; i < 26; i++) { float a = frange(0, 6.28f), v = frange(30, 150); part_add(cx, cy, cosf(a) * v, sinf(a) * v - 20, frange(0.5f, 1.1f), 0, 255, irange(150, 230), irange(60, 120)); }
+    }
+    fly_excite = 1.0f;
+    phase = PH_FLASH; phase_t = 0;
+}
+
+static void lock_piece(void) {
+    const Shape *s = &shapes[cur.shape];
+    soft_block = held_down;   // a held Down must be let go and pressed again for the next piece
+    if (cur.bomb) {
+        pending_bomb_x = cur.px + s->c[cur.rot][0].x;
+        pending_bomb_y = cur.py + s->c[cur.rot][0].y;
+        start_clear(true);
+        return;
+    }
+    for (int i = 0; i < s->n; i++) {
+        Cell *c = &board[cur.py + s->c[cur.rot][i].y][cur.px + s->c[cur.rot][i].x];
+        *c = (Cell){cur.letters[i], cur.hue, 0, 0, 0};
+    }
+    chain = 0;
+    start_clear(false);
+}
+
+static void finish_flash(void) {
+    for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) {
+        if (!mark[y][x]) continue;
+        const uint8_t *c = HUES[board[y][x].hue];
+        float cx = (float)(bx0 + x * CELL + CELL / 2), cy = (float)(by0 + y * CELL + CELL / 2);
+        for (int k = 0; k < 3; k++) part_add(cx + frange(-6, 6), cy + frange(-6, 6), frange(-60, 60), frange(-90, -10), frange(0.5f, 1.0f), 0, c[0], c[1], c[2]);
+        part_add(cx, cy, frange(-8, 8), frange(-26, -8), frange(2.5f, 4.5f), 1, 255, 235, 150);   // each block lets go of a firefly
+        if (irange(0, 2) == 0) part_add(cx, cy, frange(-8, 8), frange(-20, -6), frange(2.5f, 4.5f), 1, c[0], c[1], c[2]);
+        board[y][x].ch = 0;
+    }
+    bool moving = false;
+    for (int x = 0; x < bw; x++) {   // blocks above a removed block fall by the number of blocks removed below them
+        int below = 0;
+        for (int y = BROWS - 1; y >= 0; y--) {
+            if (mark[y][x]) { below++; continue; }
+            if (!board[y][x].ch || !below) continue;
+            board[y + below][x] = board[y][x];
+            board[y + below][x].off += below; board[y + below][x].vel = 0; board[y + below][x].flash = 0;
+            board[y][x].ch = 0;
+            moving = true;
+        }
+    }
+    memset(mark, 0, sizeof mark);
+    phase = PH_SETTLE; phase_t = 0;
+    if (!moving) { chain++; start_clear(false); }
+}
+
+// ---------- keys. Called from the rules task the moment a key goes down or up.
+static void menu_change(int d) {
+    if (menu_sel == 1) { bw_next += d; if (bw_next > MAXW) bw_next = MINW; if (bw_next < MINW) bw_next = MAXW; settings_set("df_w", bw_next); }
+    else if (menu_sel == 2) { word_idx = (word_idx + 4 + d) % 4; settings_set("df_wl", word_idx); }
+}
+#define MENU_N 5
+static void open_menu(int from) { menu_from = from; state = ST_MENU; menu_sel = 0; }
+
+static void game_key(int code, bool down) {
+    if (!down) {   // releases are always followed so a key can never stay stuck on
+        if (code == K_LEFT) { held_left = false; if (move_dir == -1) { move_dir = held_right ? 1 : 0; das_t = DAS_DELAY; } }
+        else if (code == K_RIGHT) { held_right = false; if (move_dir == 1) { move_dir = held_left ? -1 : 0; das_t = DAS_DELAY; } }
+        else if (code == K_DOWN) { held_down = false; soft_block = false; }
+        return;
+    }
+    switch (state) {
+        case ST_TITLE:
+            if (code == K_UP) menu_sel = (menu_sel + 2) % 3;
+            else if (code == K_DOWN) menu_sel = (menu_sel + 1) % 3;
+            else if (code == K_LEFT || code == K_RIGHT) {
+                int d = code == K_RIGHT ? 1 : -1;
+                if (menu_sel == 0) { bw_next += d; if (bw_next > MAXW) bw_next = MINW; if (bw_next < MINW) bw_next = MAXW; settings_set("df_w", bw_next); }
+                else if (menu_sel == 1) { word_idx = (word_idx + 4 + d) % 4; settings_set("df_wl", word_idx); }
+            } else if (code == K_ENTER || code == K_SPACE) game_reset();
+            else if (code == K_ESC) platform_exit();
+            break;
+        case ST_PLAY:
+            if (code == K_LEFT) {
+                held_left = true; move_dir = -1; das_t = DAS_DELAY; fx_l = 1; fx_l_bad = false;
+                if (phase == PH_DROP && !try_move(-1)) fx_l_bad = true;
+            } else if (code == K_RIGHT) {
+                held_right = true; move_dir = 1; das_t = DAS_DELAY; fx_r = 1; fx_r_bad = false;
+                if (phase == PH_DROP && !try_move(1)) fx_r_bad = true;
+            } else if (code == K_DOWN) {
+                held_down = true; soft_block = false; fx_d = 1;
+                if (phase == PH_DROP && !grounded()) { cur.py++; score++; fall_t = 0; }   // the first row drops at once
+            } else if (code == K_UP || code == K_X || code == K_Z) {
+                int d = code == K_Z ? -1 : 1;
+                if (phase == PH_DROP) try_rotate(d); else irs_pending = d;
+            } else if (code == K_SPACE || code == K_P) state = ST_PAUSE;
+            else if (code == K_ESC) open_menu(ST_PLAY);
+            break;
+        case ST_PAUSE:
+            if (code == K_SPACE || code == K_P || code == K_ENTER) state = ST_PLAY;
+            else if (code == K_ESC) open_menu(ST_PAUSE);
+            break;
+        case ST_OVER:
+            if (code == K_ENTER || code == K_SPACE) game_reset();
+            else if (code == K_ESC) open_menu(ST_OVER);
+            break;
+        case ST_MENU:
+            if (code == K_UP) menu_sel = (menu_sel + MENU_N - 1) % MENU_N;
+            else if (code == K_DOWN) menu_sel = (menu_sel + 1) % MENU_N;
+            else if (code == K_LEFT) menu_change(-1);
+            else if (code == K_RIGHT) menu_change(1);
+            else if (code == K_ESC || code == K_SPACE) state = menu_from;
+            else if (code == K_ENTER) {
+                if (menu_sel == 0) state = menu_from;
+                else if (menu_sel == 3) game_reset();
+                else if (menu_sel == 4) platform_exit();
+                else menu_change(1);
+            }
+            break;
+    }
+}
+
+static void game_update(float dt) {
+    if (banner_t > 0) banner_t -= dt;
+    if (lvl_t > 0) lvl_t -= dt;
+    // the key lights and the glide of the piece
+    fx_l = fmaxf(0, fx_l - dt * 3.5f); fx_r = fmaxf(0, fx_r - dt * 3.5f); fx_d = fmaxf(0, fx_d - dt * 3.5f);
+    if (held_left && fx_l < 0.55f) fx_l = 0.55f;
+    if (held_right && fx_r < 0.55f) fx_r = 0.55f;
+    if (held_down && !soft_block && fx_d < 0.55f) fx_d = 0.55f;
+    slide_x *= expf(-dt * 26.0f);
+    if (fabsf(slide_x) < 0.4f) slide_x = 0;
+    rot_flash = fmaxf(0, rot_flash - dt * 6.0f);
+    if (state == ST_OVER) { over_t += dt; return; }
+    if (state != ST_PLAY) return;
+    if (move_dir) {   // held side key: first move at once when pressed, then after a short wait it repeats
+        das_t -= dt;
+        while (das_t <= 0) {
+            if (phase == PH_DROP && !try_move(move_dir)) { if (move_dir < 0) fx_l_bad = true; else fx_r_bad = true; }
+            das_t += ARR_RATE;
+        }
+    }
+    switch (phase) {
+        case PH_DROP: {
+            bool soft = held_down && !soft_block;
+            float iv = fall_interval();
+            if (soft && iv > SOFT_DROP) iv = SOFT_DROP;
+            if (!grounded()) {
+                fall_t += dt;
+                while (fall_t >= iv && !grounded()) { cur.py++; fall_t -= iv; if (soft) score++; }
+                if (grounded()) { fall_t = 0; lock_t = 0; }
+            } else {
+                fall_t = 0; lock_t += dt;
+                float ld = cur.bomb ? 0.2f : LOCK_DELAY;
+                if (soft) ld = 0.14f;
+                if (lock_t >= ld) lock_piece();
+            }
+            break;
+        }
+        case PH_FLASH: {
+            phase_t += dt;
+            for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) if (mark[y][x]) board[y][x].flash = clampf(phase_t / 0.4f, 0, 1);
+            if (phase_t >= 0.6f) finish_flash();
+            break;
+        }
+        case PH_SETTLE: {
+            bool moving = false;
+            for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) {
+                Cell *c = &board[y][x];
+                if (!c->ch || c->off <= 0) continue;
+                c->vel += 34.0f * dt;
+                c->off -= c->vel * dt;
+                if (c->off <= 0) { c->off = 0; c->vel = 0; } else moving = true;
+            }
+            if (!moving) { chain++; start_clear(false); }
+            break;
+        }
+        case PH_WAIT:
+            phase_t -= dt;
+            if (phase_t <= 0) spawn_next();
+            break;
+    }
+}
+
+// Copies what the picture needs. Called with the lock held.
+static void snap_take(void) {
+    S.state = state; S.phase = phase; S.bw = bw; S.bx0 = bx0; S.by0 = by0; S.bx1 = bx1; S.by1 = by1;
+    S.level = level; S.lines_total = lines_total; S.words_total = words_total; S.word_idx = word_idx;
+    S.menu_sel = menu_sel; S.menu_from = menu_from; S.bw_next = bw_next; S.banner_pts = banner_pts;
+    S.score = score; S.hiscore = hiscore;
+    memcpy(S.board, board, sizeof board);
+    S.cur = cur; memcpy(S.nextq, nextq, sizeof nextq);
+    memcpy(S.row_flash, row_flash, sizeof row_flash);
+    memcpy(S.banner, banner, sizeof banner); memcpy(S.lvl_text, lvl_text, sizeof lvl_text); memcpy(S.scene_name, scene_name, sizeof scene_name);
+    S.banner_t = banner_t; S.banner_life = banner_life; S.lvl_t = lvl_t; S.over_t = over_t; S.fall_t = fall_t;
+    S.slide_x = slide_x; S.rot_flash = rot_flash; S.fx_l = fx_l; S.fx_r = fx_r; S.fx_d = fx_d;
+    S.held_left = held_left; S.held_right = held_right; S.held_down = held_down; S.fx_l_bad = fx_l_bad; S.fx_r_bad = fx_r_bad;
+    bool soft = held_down && !soft_block;
+    float iv = fall_interval();
+    S.fall_iv = soft && iv > SOFT_DROP ? SOFT_DROP : iv;
+    S.grounded = true; S.ghost_y = cur.py;
+    if (state == ST_PLAY || state == ST_PAUSE || state == ST_MENU) {
+        S.grounded = grounded();
+        int gy = cur.py;
+        while (fits(&cur, cur.rot, cur.px, gy + 1)) gy++;
+        S.ghost_y = gy;
+    }
+}
