@@ -39,6 +39,7 @@ static size_t serialize(const Save *s, uint8_t *mem, size_t cap) {
     for (int i = 0; i < 24; i++) w8(&b, s->glint_done[i]);
     for (int i = 0; i < NITEMS; i++) w16(&b, s->bag[i]);
     for (int i = 0; i < NITEMS; i++) w8(&b, s->seen[i]);
+    w8(&b, s->magic); w8(&b, s->stretch);   // added after the first saves were made, older files simply end before these
     uint32_t c = crc32(mem, b.n);
     w32(&b, c);
     return b.bad ? 0 : b.n;
@@ -62,7 +63,9 @@ static bool deserialize(Save *s, const uint8_t *mem, size_t n) {
     for (int i = 0; i < 24; i++) s->glint_done[i] = (uint8_t)r8(&b);
     for (int i = 0; i < NITEMS; i++) s->bag[i] = (uint16_t)r16(&b);
     for (int i = 0; i < NITEMS; i++) s->seen[i] = (uint8_t)r8(&b);
+    if (b.n + 2 <= b.cap) { s->magic = (uint8_t)r8(&b); s->stretch = (uint8_t)r8(&b); }
     if (b.bad) return false;
+    if (s->magic > 1 || s->stretch > 2 || (!s->magic && s->stretch)) return false;
     if (s->bag_lvl < 0 || s->bag_lvl > 6 || s->tool < 0 || s->tool > 2 || s->face < 0 || s->face > 3) return false;
     if (s->px < 1 || s->px >= MAP_W - 1 || s->py < 1 || s->py >= MAP_H - 1) return false;
     for (int i = 0; i < s->nholes; i++) if (s->holes[i].x < 0 || s->holes[i].x >= MAP_W || s->holes[i].y < 0 || s->holes[i].y >= MAP_H) return false;

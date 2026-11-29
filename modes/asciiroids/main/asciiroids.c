@@ -986,6 +986,7 @@ static void do_power_off(void) {
     display_sleep(true);
     if (!a11_keys_prepare_sleep()) { display_sleep(false); return; }
     touch_sleep();
+    status_led_off(true);
     status_led_override(false, 0, 0, 0);   // the back light goes dark first, it keeps its last color through sleep otherwise
     display_power_off();
     a11_keys_deep_sleep();
@@ -1057,6 +1058,8 @@ void app_main(void) {
     rec.magic = 0;
     launcher_guard_start();
     display_init();
+    status_led_start();   // battery glow, held at the dimmest level whatever the screen brightness is
+    status_led_set_brightness(1);
     esp_register_freertos_idle_hook_for_cpu(idle_hook0, 0);
     esp_register_freertos_idle_hook_for_cpu(idle_hook1, 1);
     xTaskCreate(monitor_task, "mon", 3072, NULL, 7, NULL);

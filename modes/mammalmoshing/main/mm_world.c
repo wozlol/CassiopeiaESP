@@ -603,6 +603,22 @@ static void make_skyline(void) {
     }
 }
 
+// The magic boat floats in the water beside a beach cell that can be reached from the plaza, as near the plaza as there is.
+static void place_boat(void) {
+    W.boat_x = W.boat_y = W.dock_x = W.dock_y = -1;
+    float best = 1e9f;
+    for (int y = 2; y < MAP_H - 2; y++) for (int x = 2; x < MAP_W - 2; x++) {
+        if (!(W.g[y][x] == T_SEA_SHALLOW || W.g[y][x] == T_SEA) || W.o[y][x] != O_NONE) continue;
+        for (int d = 0; d < 4; d++) {
+            int sx = x + DX4[d], sy = y + DY4[d];
+            if (!inb(sx, sy) || W.g[sy][sx] != T_SAND || !walkable(sx, sy) || !reach_[sy * MAP_W + sx] || W.o[sy][sx] != O_NONE) continue;
+            float dd = mdist((float)sx, (float)sy, (float)W.plaza_x, (float)W.plaza_y);
+            if (dd < best) { best = dd; W.boat_x = x; W.boat_y = y; W.dock_x = sx; W.dock_y = sy; }
+        }
+    }
+    if (W.boat_x >= 0) W.o[W.boat_y][W.boat_x] = O_BOAT;
+}
+
 static bool gen_once(uint32_t seed, int attempt, bool last) {
     memset(&W, 0, sizeof W);
     W.seed = seed ? seed : 1;
@@ -637,6 +653,7 @@ static bool gen_once(uint32_t seed, int attempt, bool last) {
         if (ok || last) {   // whatever is left over becomes thick woods
             for (int y = 1; y < MAP_H - 1; y++) for (int x = 1; x < MAP_W - 1; x++) if (walkable(x, y) && !reach_[y * MAP_W + x]) { W.o[y][x] = O_PINE; W.g[y][x] = T_FOREST; }
         }
+        if (ok || last) place_boat();
     }
     free(reach_); reach_ = NULL;
     free(dist_); free(prev_); free(heap_); dist_ = NULL; prev_ = NULL; heap_ = NULL;
@@ -645,4 +662,81 @@ static bool gen_once(uint32_t seed, int attempt, bool last) {
 
 void world_generate(uint32_t seed) {
     for (int attempt = 0; attempt < 6; attempt++) if (gen_once(seed, attempt, attempt == 5)) return;
+}
+
+
+// ---------- a magic island ----------
+// Small on purpose: about 50 cells wide and 25 rows tall, so a visit is short. The same seed makes the same island, but nothing about it is saved.
+void island_generate(uint32_t seed, const IsleGen *p) {
+    memset(&W, 0, sizeof W);
+    W.seed = seed ? seed : 1;
+    gs = hash32(W.seed, 4242) | 1;
+    for (int i = 0; i < 6; i++) gr();
+    for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) { W.g[y][x] = T_SEA; W.v[y][x] = (uint8_t)(hash32((uint32_t)(x * 131 + y * 7), W.seed) >> 8); }
+    float cx = MAP_W / 2 + (float)gi(-6, 6), cy = MAP_H / 2 + (float)gi(-2, 2);
+    float R = 11.5f + gf() * 2.0f;
+    float p1 = gf() * 6.28f, p2 = gf() * 6.28f, p3 = gf() * 6.28f;
+    for (int y = 1; y < MAP_H - 1; y++) for (int x = 1; x < MAP_W - 1; x++) {
+        float d = mdist((float)x, (float)y, cx, cy);
+        float ang = atan2f((float)(y - cy), (x - cx) * ASPECT);
+        float edge = R * (1.0f + 0.20f * sinf(3 * ang + p1) + 0.11f * sinf(5 * ang + p2) + 0.06f * sinf(9 * ang + p3));
+        if (d < edge - 2.0f) W.g[y][x] = noise2((float)x, (float)y * 2, 8.0f, 91) > 0.62f ? p->alt : p->ground;
+        else if (d < edge) W.g[y][x] = T_SAND;
+        else if (d < edge + 1.8f) W.g[y][x] = T_SEA_SHALLOW;
+    }
+    // the dock, on the south side of the island, with the boat in the water below it
+    W.boat_x = W.boat_y = W.dock_x = W.dock_y = -1;
+    for (int k = 0; k < 24 && W.boat_x < 0; k++) {
+        int x = (int)cx + ((k & 1) ? (k + 1) / 2 : -(k / 2));
+        for (int y = MAP_H - 3; y > (int)cy; y--) {
+            if (W.g[y][x] == T_SEA || W.g[y][x] == T_SEA_SHALLOW) continue;
+            if (W.g[y][x] == T_SAND && is_water(W.g[y + 1][x])) { W.dock_x = x; W.dock_y = y; W.boat_x = x; W.boat_y = y + 1; }
+            break;
+        }
+    }
+    if (W.boat_x < 0) { W.dock_x = (int)cx; W.dock_y = (int)cy; W.g[W.dock_y][W.dock_x] = T_SAND; W.boat_x = W.dock_x; W.boat_y = W.dock_y + 1; W.g[W.boat_y][W.boat_x] = T_SEA_SHALLOW; }
+    W.plaza_x = W.dock_x; W.plaza_y = W.dock_y - 1;
+    W.pit_x = W.pit_y = -999;
+    W.sea_side = 2;
+    for (int y = 1; y < MAP_H - 1; y++) for (int x = 1; x < MAP_W - 1; x++) {
+        int t = W.g[y][x];
+        if (is_water(t) || (abs(x - W.dock_x) <= 1 && abs(y - W.dock_y) <= 1)) continue;
+        float r = gf() * 1000.0f;
+        if (t == T_SAND) { if (r < 9) W.o[y][x] = O_ROCK; else if (r < 9 + p->bush / 3) W.o[y][x] = O_BUSH; continue; }
+        if (t == T_DIRT || t == T_STONE) { if (r < p->rock / 2) W.o[y][x] = O_ROCK; else if (r < p->rock / 2 + p->boulder / 2) W.o[y][x] = O_BOULDER; continue; }
+        float acc = p->trees;
+        if (r < acc) { W.o[y][x] = p->tree; continue; }
+        acc += p->bush; if (r < acc) { W.o[y][x] = O_BUSH; continue; }
+        acc += p->flower; if (r < acc) { W.o[y][x] = O_FLOWER; continue; }
+        acc += p->rock; if (r < acc) { W.o[y][x] = O_ROCK; continue; }
+        acc += p->boulder; if (r < acc) { W.o[y][x] = O_BOULDER; continue; }
+        acc += p->mush; if (r < acc) { W.o[y][x] = O_MUSH; continue; }
+        acc += p->stump; if (r < acc) { W.o[y][x] = O_STUMP; continue; }
+    }
+    W.o[W.boat_y][W.boat_x] = O_BOAT;
+    // nothing may wall anybody in, and land that cannot be reached becomes rock
+    reach_ = plat_alloc(MAP_W * MAP_H);
+    if (reach_) {
+        for (int pass = 0; pass < 8; pass++) {
+            memset(reach_, 0, MAP_W * MAP_H);
+            flood(W.dock_x, W.dock_y);
+            int changed = 0;
+            for (int y = 1; y < MAP_H - 1; y++) for (int x = 1; x < MAP_W - 1; x++) {
+                if (!blocking_obj(W.o[y][x]) || is_water(W.g[y][x])) continue;
+                bool hasr = false, hasu = false;
+                for (int d = 0; d < 4; d++) {
+                    int nx = x + DX4[d], ny = y + DY4[d];
+                    if (reach_[ny * MAP_W + nx]) hasr = true; else if (walkable(nx, ny)) hasu = true;
+                }
+                if (hasr && hasu) { W.o[y][x] = O_NONE; changed++; }
+            }
+            if (!changed) break;
+        }
+        memset(reach_, 0, MAP_W * MAP_H);
+        flood(W.dock_x, W.dock_y);
+        for (int y = 1; y < MAP_H - 1; y++) for (int x = 1; x < MAP_W - 1; x++) if (walkable(x, y) && !reach_[y * MAP_W + x]) W.o[y][x] = O_BOULDER;
+        free(reach_); reach_ = NULL;
+    }
+    make_skyline();
+    for (int i = 0; i < 160; i++) W.sky[i] = (uint8_t)(W.sky[i] / 3);   // a low horizon, it is an island in the sea
 }

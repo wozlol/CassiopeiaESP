@@ -16,6 +16,7 @@ static void apply_brightness(int idx) {
 static void do_power_off(void) {
     display_sleep(true);
     if (!a11_keys_prepare_sleep()) { display_sleep(false); return; }
+    status_led_off(true);
     status_led_override(false, 0, 0, 0);   // the back light goes dark first, it keeps its last color through sleep otherwise
     display_power_off();
     a11_keys_deep_sleep();
@@ -56,6 +57,8 @@ void app_main(void) {
     ESP_LOGI(TAG, "reset reason %d", (int)why);
     launcher_guard_start();
     display_init();
+    status_led_start();   // battery glow, held at the dimmest level whatever the screen brightness is
+    status_led_set_brightness(1);
     settings_init();
     int bi = settings_get("bl", 5);
     bright_idx = bi < 0 || bi > 5 ? 5 : bi;

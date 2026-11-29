@@ -168,6 +168,7 @@ static void object_tile(int x, int y, Tile *k, float t) {
         case O_SIGN: k->cp = 0x2261; k->fg = C3(190, 140, 78); break;
         case O_HOLE: k->cp = 0x25D8; k->fg = C3(70, 48, 32); break;
         case O_MUSH: k->cp = 0x03C4; k->fg = C3(226, 74, 62); break;
+        case O_BOAT: k->cp = 0x0394; k->fg = C3(255, 246, 220); k->bg = mixc(k->bg, C3(120, 70, 40), 80); break;   // a little sailboat
         default: break;
     }
 }
@@ -248,6 +249,9 @@ static void build_glow(void) {
 static void draw_ground(int vr0, float t) {
     FOGC = RGB(196, 200, 208);
     int wetframe = (int)(t * 12.0f);
+    int tr = 0, tg = 0, tb = 0, ta = 0;
+    bool tint = isle_tint(&tr, &tg, &tb, &ta);   // an island washes its own colour over the land
+    uint16_t tc = C3(tr, tg, tb);
     for (int vy = 0; vy < view_rows; vy++) for (int vx = 0; vx < view_cols; vx++) {
         int x = cam_x + vx, y = cam_y + vy;
         Tile k = ground_tile(x, y, t);
@@ -256,6 +260,7 @@ static void draw_ground(int vr0, float t) {
         uint16_t fg = k.fg, bg = k.bg;
         if (k.cp == ' ') fg = bg;
         uint16_t outfg = shade(fg, g), outbg = shade(bg, g);
+        if (tint && !is_water(W.g[y][x])) { outfg = mixc(outfg, tc, ta); outbg = mixc(outbg, tc, ta); }
         if (W.o[y][x] == O_LAMP) outfg = lit_glow(k.fg);
         // a glint where something is buried
         if (glint_here(x, y)) {
@@ -329,6 +334,7 @@ static void draw_critters(int vr0, float t) {
 }
 
 static void draw_villagers(int vr0) {
+    if (isle_theme >= 0) return;
     for (int i = 0; i < vil_count(); i++) {
         const Vil *v = &VIL[i];
         if (!vil_visible(i)) continue;
@@ -429,8 +435,10 @@ static void draw_tool_effects(int vr0, float t) {
 static void draw_hud(int skyh) {
     char l[96], r[64];
     int h = (int)SKY.hour, m = (int)((SKY.hour - h) * 60);
-    snprintf(l, sizeof l, " %s %d  %02d:%02d  %s", SEASON_NAME[SKY.season], SKY.dom + 1, h, m, WX_NAME[SKY.wx]);
-    snprintf(r, sizeof r, "%d acorns  Bag %d/%d ", SV.money, bag_total(), bag_cap());
+    if (isle_theme >= 0) snprintf(l, sizeof l, " %s  %02d:%02d  %s", isle_name, h, m, WX_NAME[SKY.wx]);
+    else snprintf(l, sizeof l, " %s %d  %02d:%02d  %s", SEASON_NAME[SKY.season], SKY.dom + 1, h, m, WX_NAME[SKY.wx]);
+    char tag[8] = ""; if (SV.magic && SV.stretch) snprintf(tag, sizeof tag, " x%d", 1 << SV.stretch);
+    snprintf(r, sizeof r, "%d acorns  Bag %d/%d%s ", SV.money, bag_total(), bag_cap(), tag);
     int rl = (int)strlen(r);
     for (int c = 0; c < cols; c++) {
         Cell *p = &CB[c];
@@ -448,7 +456,7 @@ static void draw_bottom(void) {
     int r = rows - 1;
     uint16_t bg = C3(18, 20, 30), fg = C3(224, 224, 230);
     for (int c = 0; c < cols; c++) put(CB, cols, rows, r, c, ' ', fg, bg, 0);
-    if (MSG_T > 0) {
+    if (MSG_T > 0 && tool_flash <= 0) {   // a tool change shows the tools even while a message is up
         puts_at(CB, cols, rows, r, 1, MSG, C3(255, 240, 170), bg, AT_BOLD);
         return;
     }
@@ -576,7 +584,7 @@ static void draw_detail(int r0, int c0, int w, int item) {
     for (int i = 0; i < n && r0 + 3 + i < rows - 1; i++) puts_at(CB, cols, rows, r0 + 3 + i, c0, lines[i], C3(230, 230, 240), PANEL, 0);
 }
 static void draw_bag(void) {
-    char right[40]; snprintf(right, sizeof right, "%d of %d", bag_total(), bag_cap());
+    char right[48]; snprintf(right, sizeof right, SV.magic && SV.stretch ? "%d of %d (Magic x%d)" : "%d of %d", bag_total(), bag_cap(), 1 << SV.stretch);
     panel_screen("Bag", right);
     int n = bag_count();
     int listw = cols >= 60 ? 30 : cols - 2, vis = rows - 3;
@@ -595,7 +603,7 @@ static void draw_bag(void) {
     }
     if (n > vis) scrollbar(1, vis, top, n);
     if (cols >= 60 && n) draw_detail(2, listw + 2, cols - listw - 4, bag_item(bag_sel));
-    foot("Esc close");
+    foot(SV.magic ? "x stretch the Magic Bag   Esc close" : "Esc close");
 }
 
 static void draw_shop(void) {
@@ -623,7 +631,8 @@ static void draw_shop(void) {
         snprintf(b, sizeof b, "All of it: %ld", every);
         puts_at(CB, cols, rows, 2, listw + 2, b, C3(255, 236, 150), PANEL, AT_BOLD);
         if (bag_upgrade_cost() > 0) { snprintf(b, sizeof b, "Bigger bag: %d", bag_upgrade_cost()); puts_at(CB, cols, rows, 4, listw + 2, b, C3(200, 210, 230), PANEL, 0); }
-        if (n) draw_detail(6, listw + 2, cols - listw - 4, shop_item(shop_sel));
+        if (bag_magic_cost() > 0) { snprintf(b, sizeof b, "Magic Bag, w: %d", bag_magic_cost()); puts_at(CB, cols, rows, 5, listw + 2, b, C3(200, 210, 230), PANEL, 0); }
+        if (n) draw_detail(7, listw + 2, cols - listw - 4, shop_item(shop_sel));
     }
     foot("Enter sell one   m menu   Esc leave");
     if (POP.open) draw_popup();
@@ -699,12 +708,13 @@ static void draw_guide(void) {
 static void draw_help(void) {
     panel_screen("How to Play", NULL);
     static const char *const L[][2] = {
-        {"Arrows", "walk, and turn to face something"}, {"Space", "use the tool, talk, read a sign"}, {"Tab", "next tool, or press 1 Net, 2 Rod, 3 Shovel"},
-        {"Shift", "tiptoe, animals notice you later"}, {"b g e", "bag, field guide, periodic table"}, {"m or Esc", "menu"},
-        {"", ""},
+        {"Arrows", "walk, and turn to face something"}, {"Space", "use the tool, talk, read a sign"}, {"Tab, Ctrl", "next tool, or press 1 Net, 2 Rod, 3 Shovel"},
+        {"Shift", "tiptoe, animals notice you later"}, {"b g e", "bag, field guide, periodic table"}, {"Esc", "shows the top and bottom until you move, Esc again or m opens the menu"},
         {"Net", "sneak up, then swing. Wait still and crows come close"}, {"Rod", "face water and cast, press Space at the !"},
         {"", "then hold Space to reel, let go when it pulls"}, {"Shovel", "dig where the ground glints for an element"},
-        {"Shop", "sell when the bag is full, and buy a bigger bag"}, {"", ""}, {"Saved", "all the time, switch off whenever you like"},
+        {"Shop", "sell when the bag is full, and buy a bigger bag or the Magic Bag"},
+        {"x", "stretch the Magic Bag to double or four times"}, {"Boat", "face the boat on the beach and press Space to sail to a magic island"},
+        {"Saved", "every 15 seconds and when you leave, islands are never saved"},
     };
     int r = 2;
     for (unsigned i = 0; i < sizeof L / sizeof L[0] && r < rows - 2; i++, r++) {
@@ -762,14 +772,34 @@ static void draw_elem(void) {
 static void draw_play(float t) {
     int skyh = sky_rows(rows);
     sky_draw(CB, cols, rows, 0, skyh, t);
-    draw_hud(skyh);
+    // The top and bottom are normally away. They show for a message (bottom only), for a moment after a tool change, and while Esc holds them.
+    bool shown = hud_pin || tool_flash > 0;
+    if (shown) draw_hud(skyh);
     build_glow();
     draw_ground(skyh, t);
     draw_buildings(skyh);
     draw_critters(skyh, t);
     draw_villagers(skyh);
     draw_tool_effects(skyh, t);
-    draw_bottom();
+    if (shown || MSG_T > 0) draw_bottom();
+}
+
+// ---------- sailing ----------
+static void draw_sail(void) {
+    float t = tsim;
+    for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) {
+        float ph = sinf(t * 2.0f + c * 0.45f + r * 1.1f);
+        uint16_t bg = r < rows / 2 ? C3(40, 98, 170) : C3(24, 66, 132);
+        put(CB, cols, rows, r, c, ph > 0.55f ? 0x2248 : ph > 0.0f ? '~' : ' ', mixc(bg, C3(150, 200, 240), 110), bg, 0);
+    }
+    static const char *const BOAT[] = {"   |\\", "   | \\", "   |__\\", "\\_______/"};
+    int bob = sinf(t * 3.0f) > 0.3f ? 1 : 0;
+    int r0 = rows / 2 - 2 + bob, c0 = cols / 2 - 4;
+    for (int i = 0; i < 4; i++) puts_at(CB, cols, rows, r0 + i, c0, BOAT[i], i == 3 ? C3(150, 96, 56) : C3(255, 246, 220), CB[(r0 + i) * cols + c0].bg, AT_BOLD);
+    char s[64];
+    if (sail_home) snprintf(s, sizeof s, "Sailing home...");
+    else snprintf(s, sizeof s, "Sailing to %s...", isle_name);
+    puts_at(CB, cols, rows, rows / 2 + 4 < rows ? rows / 2 + 4 : rows - 1, (cols - (int)strlen(s)) / 2, s, C3(255, 240, 190), C3(24, 66, 132), AT_BOLD);
 }
 
 // ---------- the title ----------
@@ -850,6 +880,7 @@ void view_title(Cell *c, float t) {
 void mm_render(Cell *out) {
     CB = out; cols = plat_cols; rows = plat_rows;
     if (state == ST_TITLE || state == ST_CONFIRM) { view_title(out, tsim); return; }
+    if (state == ST_SAIL) { draw_sail(); return; }
     draw_play(tsim);
     switch (state) {
         case ST_DIALOG: draw_dialog(); break;

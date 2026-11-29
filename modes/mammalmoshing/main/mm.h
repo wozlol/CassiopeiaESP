@@ -61,7 +61,7 @@ void *plat_alloc(size_t n);                 // big arrays, from the 8 MB of extr
 #define ASPECT 0.5f     // a cell is half as wide as it is tall
 
 enum { T_GRASS, T_FOREST, T_SAND, T_DIRT, T_STONE, T_SEA_SHALLOW, T_SEA, T_RIVER, T_POND, T_BRIDGE, T_NTYPES };
-enum { O_NONE, O_OAK, O_PINE, O_BIRCH, O_BUSH, O_FLOWER, O_ROCK, O_BOULDER, O_STUMP, O_REED, O_LILY, O_LAMP, O_SIGN, O_BLD, O_DOOR, O_SHOPDOOR, O_HOLE, O_MUSH, O_NOBJ };
+enum { O_NONE, O_OAK, O_PINE, O_BIRCH, O_BUSH, O_FLOWER, O_ROCK, O_BOULDER, O_STUMP, O_REED, O_LILY, O_LAMP, O_SIGN, O_BLD, O_DOOR, O_SHOPDOOR, O_HOLE, O_MUSH, O_BOAT, O_NOBJ };
 
 static inline bool is_water(int t) { return t == T_SEA_SHALLOW || t == T_SEA || t == T_RIVER || t == T_POND; }
 
@@ -85,10 +85,15 @@ typedef struct {
     int pit_x, pit_y;           // the clearing where small mammals mosh
     uint8_t sky[160];           // skyline heights, 0 to 6 (eighths of a row)
     int nbridge;
+    int boat_x, boat_y;         // the magic boat, a water cell next to the shore, -1 if there is none
+    int dock_x, dock_y;         // the shore cell you stand on to use it
 } World;
 extern World W;
 
 void world_generate(uint32_t seed);
+// A magic island, a small made-up place that is never saved. The numbers are per thousand cells.
+typedef struct { uint8_t ground, alt, tree; uint16_t trees, bush, flower, rock, boulder, mush, stump; } IsleGen;
+void island_generate(uint32_t seed, const IsleGen *g);
 bool walkable(int x, int y);
 bool near_type(int x, int y, int r, int type);
 bool near_obj(int x, int y, int r, int obj);
@@ -191,7 +196,7 @@ typedef struct { float x, y, tx, ty, timer, anim, t2; uint8_t kind, state, face,
 typedef struct { char name[16]; uint8_t species, pers, topic, house, state, face, night, stuck; float x, y, tx, ty, timer, step_t, wake, sleep; uint8_t order[NFACTS_MAX]; bool shop, mole; } Vil;
 
 enum { TOOL_NET, TOOL_ROD, TOOL_SHOVEL, NTOOLS };
-enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_BAG, ST_SHOP, ST_GUIDE, ST_ELEM, ST_MENU, ST_NEWS, ST_CONFIRM, ST_HELP };
+enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_BAG, ST_SHOP, ST_GUIDE, ST_ELEM, ST_MENU, ST_NEWS, ST_CONFIRM, ST_HELP, ST_SAIL };
 
 typedef struct {
     uint32_t seed;
@@ -213,6 +218,8 @@ typedef struct {
     uint8_t glint_done[24];
     uint32_t play_seconds;
     int max_money;
+    uint8_t magic;              // owns the Magic Bag
+    uint8_t stretch;            // 0 normal size, 1 double, 2 four times
 } Save;
 extern Save SV;
 extern Vil VIL[NVIL];
@@ -228,6 +235,7 @@ int bag_item(int i);
 int bag_count(void);
 void mm_init(void);
 void mm_key(uint16_t hid, bool down);
+void mm_chord(void);                // another key was used with Ctrl held, so letting go of Ctrl does not change the tool
 void mm_update(float dt);
 void mm_render(Cell *out);
 void mm_flush(void);                // saves now
@@ -250,6 +258,8 @@ int bag_total(void);
 int bag_cap_for(int lvl);
 int bag_upgrade_cost(void);
 bool bag_add(int item);
+int bag_magic_cost(void);
+void bag_stretch_next(void);
 void say(const char *s);
 void sayf(const char *fmt, ...);
 int glint_count(void);

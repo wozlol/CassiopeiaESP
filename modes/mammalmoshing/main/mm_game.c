@@ -24,6 +24,20 @@ int confirm_slot;
 int new_item_flash;
 bool save_dirty;
 int cam_x, cam_y;
+bool hud_pin;
+float tool_flash;
+int isle_theme = -1;
+char isle_name[32];
+float sail_t;
+int sail_home, sail_theme;
+static uint32_t sail_seed;
+static float home_px, home_py;
+static int home_face;
+static World *home_copy;
+static uint8_t isl_done[24];
+static bool ctrl_chord;
+static int offer_theme[3];
+static uint32_t offer_seed[3];
 
 static SlotInfo slots[NSLOTS_SAVE];
 static float save_timer, idle_time, moved_recent;
@@ -41,7 +55,19 @@ static const int BAGCAP[] = {12, 16, 20, 26, 32, 40, 50};
 static const int BAGCOST[] = {250, 700, 1500, 3200, 6500, 12000};
 #define NBAGLVL ((int)(sizeof BAGCAP / sizeof BAGCAP[0]))
 int bag_cap_for(int lvl) { return BAGCAP[lvl < 0 ? 0 : lvl >= NBAGLVL ? NBAGLVL - 1 : lvl]; }
-int bag_cap(void) { return bag_cap_for(SV.bag_lvl); }
+#define MAGIC_COST 5000
+static int bag_mult(void) { return SV.magic ? 1 << (SV.stretch > 2 ? 2 : SV.stretch) : 1; }
+int bag_cap(void) { return bag_cap_for(SV.bag_lvl) * bag_mult(); }
+int bag_magic_cost(void) { return SV.magic ? 0 : MAGIC_COST; }
+// The Magic Bag goes normal, double, four times and round again. Going down only stops at a size the contents still fit in.
+void bag_stretch_next(void) {
+    if (!SV.magic) { sayf("The Magic Bag is for sale at the shop, %d acorns.", MAGIC_COST); return; }
+    int total = bag_total();
+    for (int step = 1; step <= 3; step++) {
+        int n = (SV.stretch + step) % 3;
+        if (bag_cap_for(SV.bag_lvl) * (1 << n) >= total) { SV.stretch = (uint8_t)n; save_dirty = true; sayf("Magic Bag x%d, it holds %d.", 1 << n, bag_cap()); return; }
+    }
+}
 int bag_upgrade_cost(void) { return SV.bag_lvl + 1 < NBAGLVL ? BAGCOST[SV.bag_lvl] : 0; }
 int bag_total(void) { int n = 0; for (int i = 0; i < NITEMS; i++) n += SV.bag[i]; return n; }
 bool bag_add(int item) {
@@ -64,9 +90,52 @@ static char hid_char(uint16_t h) { return h >= 4 && h <= 29 ? (char)('a' + h - 4
 
 static int sp_find(const char *name) { for (int i = 0; i < NSP; i++) if (!strcmp(SP[i].name, name)) return i; return -1; }
 
+// ---------- magic islands ----------
+// Five kinds. Each has two creatures that live nowhere else, more of the rare creatures of two or three kinds, eight favorite elements,
+// its own ground and plants, and a colour that is washed over everything so it looks different at a glance.
+typedef struct {
+    const char *kind, *pre[4], *suf;
+    const char *ex[2];
+    uint8_t cats[3];
+    uint8_t el[8];
+    IsleGen gen;
+    uint8_t tr, tg, tb, tamt;
+} Theme;
+#define NTHEME 5
+static const Theme TH[NTHEME] = {
+    {"coral reef", {"Pearl", "Tide", "Shell", "Lagoon"}, "Cay", {"Mandarin Fish", "Blue Tang"}, {C_FISH, C_BUG, 255}, {35, 53, 38, 12, 20, 3, 37, 56},
+     {T_SAND, T_GRASS, O_BIRCH, 12, 25, 35, 14, 4, 0, 0}, 40, 200, 190, 50},
+    {"volcano", {"Cinder", "Ash", "Ember", "Smoke"}, "Rock", {"Marine Iguana", "Wekiu Bug"}, {C_REPT, C_BUG, 255}, {16, 26, 28, 29, 47, 79, 78, 48},
+     {T_DIRT, T_STONE, O_PINE, 4, 6, 0, 40, 35, 0, 8}, 150, 50, 25, 110},
+    {"frozen", {"Frost", "Snow", "Glacier", "Rime"}, "Isle", {"Arctic Fox", "Snowy Owl"}, {C_MAM, C_BIRD, 255}, {2, 10, 18, 36, 54, 86, 3, 7},
+     {T_GRASS, T_STONE, O_PINE, 55, 8, 0, 18, 10, 0, 0}, 230, 242, 255, 150},
+    {"jungle", {"Canopy", "Vine", "Parrot", "Mango"}, "Isle", {"Poison Dart Frog", "Scarlet Macaw"}, {C_AMPH, C_BIRD, C_BUG}, {34, 27, 42, 25, 30, 29, 15, 19},
+     {T_FOREST, T_GRASS, O_OAK, 150, 70, 40, 6, 0, 12, 0}, 20, 120, 40, 55},
+    {"desert", {"Dune", "Mirage", "Sun", "Camel"}, "Sands", {"Fennec Fox", "Thorny Devil"}, {C_REPT, C_MAM, 255}, {5, 11, 17, 14, 22, 56, 92, 74},
+     {T_SAND, T_DIRT, O_BUSH, 0, 14, 0, 22, 18, 0, 6}, 240, 190, 90, 95},
+};
+const char *isle_kind(int theme) { return theme >= 0 && theme < NTHEME ? TH[theme].kind : ""; }
+bool isle_tint(int *r, int *g, int *b, int *amt) {
+    if (isle_theme < 0 || isle_theme >= NTHEME) return false;
+    *r = TH[isle_theme].tr; *g = TH[isle_theme].tg; *b = TH[isle_theme].tb; *amt = TH[isle_theme].tamt;
+    return true;
+}
+static void island_name(int theme, uint32_t seed, char *out, size_t cap) {
+    snprintf(out, cap, "%s %s", TH[theme].pre[hash32(seed, 5) & 3], TH[theme].suf);
+}
+static int8_t ex_theme[NSP_MAX];
+static bool ex_ready;
+static void isle_init_tables(void) {
+    for (int i = 0; i < NSP_MAX; i++) ex_theme[i] = -1;
+    for (int t = 0; t < NTHEME; t++) for (int k = 0; k < 2; k++) { int s = sp_find(TH[t].ex[k]); if (s >= 0) ex_theme[s] = (int8_t)t; }
+    ex_ready = true;
+}
+static bool isle_boosts(int cat) { if (isle_theme < 0) return false; for (int k = 0; k < 3; k++) if (TH[isle_theme].cats[k] == cat) return true; return false; }
+
 // ---------- glints, the shimmering spots where something is buried ----------
 #define NGLINT 14
 static int gl_x[NGLINT], gl_y[NGLINT];
+static uint8_t *gdone(void) { return isle_theme >= 0 ? isl_done : SV.glint_done; }   // an island keeps its own list, it is never saved
 static bool dig_ground(int x, int y) {
     if (x < 2 || y < 2 || x >= MAP_W - 2 || y >= MAP_H - 2) return false;
     int g = W.g[y][x], o = W.o[y][x];
@@ -91,8 +160,22 @@ static void make_glints(void) {
 }
 int glint_count(void) { return NGLINT; }
 void glint_pos(int i, int *x, int *y) { *x = gl_x[i]; *y = gl_y[i]; }
-bool glint_here(int x, int y) { for (int i = 0; i < NGLINT; i++) if (gl_x[i] == x && gl_y[i] == y && !SV.glint_done[i]) return true; return false; }
-static int glint_index(int x, int y) { for (int i = 0; i < NGLINT; i++) if (gl_x[i] == x && gl_y[i] == y && !SV.glint_done[i]) return i; return -1; }
+bool glint_here(int x, int y) { for (int i = 0; i < NGLINT; i++) if (gl_x[i] == x && gl_y[i] == y && !gdone()[i]) return true; return false; }
+static int glint_index(int x, int y) { for (int i = 0; i < NGLINT; i++) if (gl_x[i] == x && gl_y[i] == y && !gdone()[i]) return i; return -1; }
+// Twelve glints on an island, every one an element, and the island favors its own eight.
+static void make_isle_glints(void) {
+    memset(isl_done, 0, sizeof isl_done);
+    for (int i = 0; i < NGLINT; i++) {
+        gl_x[i] = gl_y[i] = -1;
+        if (i >= 12) continue;
+        for (int t = 0; t < 80; t++) {
+            uint32_t h = hash32(W.seed, (uint32_t)(i * 61 + t) * 31u + 7u);
+            int x = 3 + (int)(h % (MAP_W - 6)), y = 3 + (int)((h >> 12) % (MAP_H - 6));
+            if (!dig_ground(x, y) || W.o[y][x] != O_NONE) continue;
+            gl_x[i] = x; gl_y[i] = y; break;
+        }
+    }
+}
 
 // ---------- dialog ----------
 static void dlg_begin(const char *who, uint16_t col) { memset(&DLG, 0, sizeof DLG); snprintf(DLG.who, sizeof DLG.who, "%s", who); DLG.col = col; }
@@ -116,11 +199,16 @@ static void announce_new(int item) {
     }
     dlg_go();
 }
+static void bag_full(void) {
+    if (SV.magic && SV.stretch < 2) say("Your bag is full! Press x to stretch the Magic Bag.");
+    else if (isle_theme >= 0) say("Your bag is full! Sail home to sell things.");
+    else say("Your bag is full! Sell things at the shop.");
+}
 static bool catch_item(int item, const char *verb) {
     char nb[64];
     const char *nm = item_name(item, nb, sizeof nb);
     bool first = !SV.seen[item];
-    if (!bag_add(item)) { sayf("Your bag is full! Sell things at the shop."); return false; }
+    if (!bag_add(item)) { bag_full(); return false; }
     if (first) { announce_new(item); sayf("%s %s! New!", verb, nm); }
     else sayf("%s %s! Worth %d.", verb, nm, item_price(item));
     return true;
@@ -141,6 +229,7 @@ bool house_lit(int b) {
 }
 static void vil_door(const Vil *v, int *x, int *y) { const Building *b = &W.bld[v->house]; *x = b->dx; *y = b->dy; }
 static bool occupied_by_vil(int x, int y, const Vil *except) {
+    if (isle_theme >= 0) return false;
     for (int i = 0; i < nvil; i++) if (&VIL[i] != except && VIL[i].state != 0 && icell(VIL[i].x) == x && icell(VIL[i].y) == y) return true;
     return false;
 }
@@ -258,6 +347,9 @@ static uint16_t habitat_at(int x, int y) {
 static bool is_raining(void) { return SKY.wx == WX_RAIN || SKY.wx == WX_STORM; }
 static float spawn_weight(int sp, uint16_t hab) {
     const Species *s = &SP[sp];
+    if (!ex_ready) isle_init_tables();
+    int ex = ex_theme[sp];
+    if (ex >= 0 && ex != isle_theme) return 0;   // an island creature lives only on its own island
     bool water_sp = s->mv == M_SWIM;
     bool water_cell = (hab & (H_RIVER | H_POND | H_SEA)) != 0;
     if (water_sp != water_cell) return 0;
@@ -265,7 +357,8 @@ static float spawn_weight(int sp, uint16_t hab) {
     if (!(s->when & daypart())) return 0;
     if (!(s->seas & (1 << SKY.season))) return 0;
     static const float RW[6] = {0, 100, 45, 18, 6, 2};
-    float w = RW[s->rar];
+    float w = ex >= 0 ? 70.0f : RW[s->rar];
+    if (ex < 0 && s->rar >= 3 && isle_boosts(s->cat)) w *= 7.0f;   // more of the rare ones that suit the island
     if (s->wx == X_RAIN) w *= is_raining() ? 4.0f : (SKY.wx == WX_FOG ? 1.5f : 0.3f);
     else if (s->wx == X_DRY) w *= is_raining() ? 0.1f : SKY.wx == WX_SNOW ? 0.4f : 1.0f;
     if (s->cat == C_BUG && !is_raining() && SKY.wx == WX_CLEAR) w *= 1.2f;
@@ -715,20 +808,25 @@ static int pick_element(float tier_boost) {
     for (int z = 1; z <= 118; z++) { r -= w[z - 1]; if (r <= 0) return z; }
     return 1;
 }
+static int isle_pick_element(void) {
+    if (isle_theme >= 0 && frnd() < 0.65f) return TH[isle_theme].el[irnd(0, 7)];
+    return pick_element(isle_theme >= 0 ? 2.5f : 1.0f);
+}
 static void hole_add(int x, int y) {
+    if (isle_theme >= 0) { W.o[y][x] = O_HOLE; return; }   // holes on an island are not saved
     if (SV.nholes >= MAXHOLES) { Hole *o = &SV.holes[0]; if (W.o[o->y][o->x] == O_HOLE) W.o[o->y][o->x] = O_NONE; memmove(&SV.holes[0], &SV.holes[1], sizeof(Hole) * (MAXHOLES - 1)); SV.nholes--; }
     SV.holes[SV.nholes++] = (Hole){(int16_t)x, (int16_t)y, (uint16_t)SKY.day};
     W.o[y][x] = O_HOLE;
 }
 static void hole_remove(int x, int y) {
-    for (int i = 0; i < SV.nholes; i++) if (SV.holes[i].x == x && SV.holes[i].y == y) { memmove(&SV.holes[i], &SV.holes[i + 1], sizeof(Hole) * (SV.nholes - i - 1)); SV.nholes--; break; }
+    for (int i = 0; isle_theme < 0 && i < SV.nholes; i++) if (SV.holes[i].x == x && SV.holes[i].y == y) { memmove(&SV.holes[i], &SV.holes[i + 1], sizeof(Hole) * (SV.nholes - i - 1)); SV.nholes--; break; }
     if (W.o[y][x] == O_HOLE) W.o[y][x] = O_NONE;
 }
 static void do_dig(void) {
     int x = px_() + DXS[SV.face], y = py_() + DYS[SV.face];
     if (!dig_ground(x, y)) { say("You cannot dig there."); return; }
     if (W.o[y][x] == O_HOLE) { SWG.kind = 3; SWG.t = 0; SWG.dur = 0.3f; SWG.x = x; SWG.y = y; return; }
-    if (bag_total() >= bag_cap()) { say("Your bag is full! Sell things at the shop."); return; }
+    if (bag_total() >= bag_cap()) { bag_full(); return; }
     SWG.kind = 2; SWG.t = 0; SWG.dur = 0.6f; SWG.x = x; SWG.y = y;
 }
 static void dig_resolve(void) {
@@ -737,11 +835,11 @@ static void dig_resolve(void) {
     bool flower = W.o[y][x] == O_FLOWER;
     hole_add(x, y);
     if (gi >= 0) {
-        SV.glint_done[gi] = 1;
-        int z = pick_element(1.0f);
+        gdone()[gi] = 1;
+        int z = isle_pick_element();
         char nb[64];
         item_name(el_item(z), nb, sizeof nb);
-        if (!catch_item(el_item(z), "You dug up")) { say("Bag full, so the shiny thing stays buried."); SV.glint_done[gi] = 0; }
+        if (!catch_item(el_item(z), "You dug up")) { gdone()[gi] = 0; }
         return;
     }
     float r = frnd();
@@ -790,7 +888,7 @@ static int pop_key(uint16_t hid) {
     return -1;
 }
 
-enum { M_RESUME = 1, M_BAG, M_GUIDE, M_ELEM, M_TEXT, M_TITLE, M_MODE1, S_ALL1, S_EVERY, S_BAG, M_HELP };
+enum { M_RESUME = 1, M_BAG, M_GUIDE, M_ELEM, M_TEXT, M_TITLE, M_MODE1, S_ALL1, S_EVERY, S_BAG, M_HELP, S_MAGIC };
 static void open_menu(void) {
     pop_begin("Menu");
     pop_add("b", "Bag", M_BAG); pop_add("g", "Field Guide", M_GUIDE); pop_add("e", "Periodic Table", M_ELEM); pop_add("t", "Text Size", M_TEXT);
@@ -808,6 +906,7 @@ static void open_shop_menu(void) {
     char b[40];
     pop_add("a", "Sell all of this kind", S_ALL1); pop_add("s", "Sell everything", S_EVERY);
     if (bag_upgrade_cost() > 0) { snprintf(b, sizeof b, "Bigger bag, %d acorns", bag_upgrade_cost()); pop_add("u", b, S_BAG); }
+    if (bag_magic_cost() > 0) { snprintf(b, sizeof b, "Magic Bag, %d acorns", bag_magic_cost()); pop_add("w", b, S_MAGIC); }
 }
 
 static void start_talk(int i) {
@@ -848,6 +947,7 @@ static void end_talk(void) {
 
 // ---------- using the tool ----------
 static int villager_in_front(void) {
+    if (isle_theme >= 0) return -1;
     int x = px_(), y = py_();
     int best = -1; float bd = 1e9f;
     for (int i = 0; i < nvil; i++) {
@@ -864,6 +964,7 @@ static int villager_in_front(void) {
     }
     return best;
 }
+static void open_boat(void);
 static void do_action(void) {
     if (SWG.kind) return;
     if (FS.st == FS_NONE || SV.tool != TOOL_ROD) {
@@ -872,6 +973,7 @@ static void do_action(void) {
         // the shop door, or a house door
         int fx = px_() + DXS[SV.face], fy = py_() + DYS[SV.face];
         if (fx > 0 && fy > 0 && fx < MAP_W && fy < MAP_H) {
+            if (W.o[fy][fx] == O_BOAT) { open_boat(); return; }
             if (W.o[fy][fx] == O_SHOPDOOR) {
                 if (vil_awake(&VIL[1])) { start_talk(1); } else say("The shop is closed. Come back in the morning.");
                 return;
@@ -898,7 +1000,9 @@ static void set_tool(int t) {
     if (FS.st != FS_NONE && FS.st != FS_FIGHT) fish_stop();
     if (FS.st == FS_FIGHT) return;
     SV.tool = t; save_dirty = true;
+    tool_flash = 1.4f;   // the top and bottom show for a moment so you can see which tool you hold, over any message
 }
+static void next_tool(void) { int t = (SV.tool + 1) % NTOOLS; if (t == TOOL_SHOVEL && !SV.has_shovel) t = TOOL_NET; set_tool(t); }
 
 // ---------- the player ----------
 static const uint16_t DIRKEY[4] = {K_RIGHT, K_LEFT, K_DOWN, K_UP};
@@ -914,6 +1018,7 @@ static void player_update(float dt) {
     if (moved_recent > 0) moved_recent -= dt;
     int d = want_dir();
     if (d < 0) { idle_time += dt; return; }
+    hud_pin = false;   // moving again puts the top and bottom away
     if (FS.st == FS_FIGHT || SWG.kind) return;
     if (step_t > 0) return;
     int olddir = SV.face;
@@ -934,6 +1039,7 @@ static void player_update(float dt) {
 
 // ---------- the day ----------
 static void new_day(void) {
+    if (isle_theme >= 0) return;   // a visit to an island does not change the town, coming home catches up
     // holes fill themselves overnight
     for (int i = SV.nholes - 1; i >= 0; i--) if (SV.holes[i].day != (uint16_t)SKY.day) hole_remove(SV.holes[i].x, SV.holes[i].y);
     make_glints();
@@ -947,8 +1053,76 @@ static void update_camera(void) {
     if (cam_y < 0) cam_y = 0;
 }
 
+// ---------- the magic boat ----------
+// Face the boat from the beach and press Space. Three islands are offered, new every time, and the trip takes a couple of seconds.
+// An island is made when the boat arrives and thrown away when it leaves. Only what you carry home is kept.
+#define SAIL_SECS 2.4f
+enum { B_ISLE0 = 40, B_HOME = 50 };
+static void reset_scene(void) {
+    memset(&FS, 0, sizeof FS); FS.fish = -1; memset(&SWG, 0, sizeof SWG);
+    ndir = 0; step_t = 0; idle_time = 0; moved_recent = 0;
+    update_camera();
+    populate();
+}
+static void open_boat(void) {
+    if (isle_theme >= 0) {
+        pop_begin("Magic Boat");
+        pop_add("h", "Sail home", B_HOME);
+        pop_add("s", "Stay on the island", M_RESUME);
+        state = ST_MENU;
+        return;
+    }
+    int order[NTHEME];
+    for (int i = 0; i < NTHEME; i++) order[i] = i;
+    for (int i = NTHEME - 1; i > 0; i--) { int j = irnd(0, i); int t = order[i]; order[i] = order[j]; order[j] = t; }
+    pop_begin("Magic Boat, where to?");
+    for (int k = 0; k < 3; k++) {
+        offer_theme[k] = order[k]; offer_seed[k] = rnd() | 1;
+        char nm[32], lab[64], key[2] = {(char)('1' + k), 0};
+        island_name(offer_theme[k], offer_seed[k], nm, sizeof nm);
+        snprintf(lab, sizeof lab, "%s, %s", nm, TH[offer_theme[k]].kind);
+        pop_add(key, lab, B_ISLE0 + k);
+    }
+    pop_add("n", "Not now", M_RESUME);
+    state = ST_MENU;
+}
+static void sail_begin(int home, int k) {
+    if (!home) {
+        if (!home_copy) home_copy = plat_alloc(sizeof(World));
+        if (!home_copy) { say("The boat will not start, there is no memory for it."); state = ST_PLAY; return; }
+        sail_theme = offer_theme[k]; sail_seed = offer_seed[k];
+        island_name(sail_theme, sail_seed, isle_name, sizeof isle_name);
+    }
+    sail_home = home; sail_t = 0; state = ST_SAIL;
+}
+static void arrive_island(void) {
+    memcpy(home_copy, &W, sizeof W);
+    home_px = SV.px; home_py = SV.py; home_face = SV.face;
+    island_generate(sail_seed, &TH[sail_theme].gen);
+    snprintf(W.town, sizeof W.town, "%.23s", isle_name);
+    isle_theme = sail_theme;
+    SV.px = (float)W.dock_x; SV.py = (float)W.dock_y; SV.face = 3;
+    make_isle_glints();
+    reset_scene();
+    state = ST_PLAY;
+    sayf("Welcome to %s! Rare things live here.", isle_name);
+}
+static void arrive_home(void) {
+    memcpy(&W, home_copy, sizeof W);
+    isle_theme = -1; isle_name[0] = 0;
+    SV.px = home_px; SV.py = home_py; SV.face = home_face;
+    for (int i = SV.nholes - 1; i >= 0; i--) if (SV.holes[i].day != (uint16_t)SKY.day) hole_remove(SV.holes[i].x, SV.holes[i].y);   // a night passed while away
+    make_glints();
+    last_day = SKY.day;
+    reset_scene();
+    state = ST_PLAY;
+    say("Home again.");
+    save_dirty = true;
+}
+
 // ---------- starting and loading ----------
 static void setup_after_world(void) {
+    isle_theme = -1; isle_name[0] = 0; hud_pin = false; tool_flash = 0;
     init_villagers();
     npit_species = 0;
     static const char *const PN[] = {"Field Mouse", "Meadow Vole", "Common Shrew", "Harvest Mouse", "Hazel Dormouse", "Hedgehog", "Chipmunk", "Least Weasel", "Pika", "Star-nosed Mole", "Opossum"};
@@ -958,7 +1132,7 @@ static void setup_after_world(void) {
     last_day = SKY.day;
     memset(&FS, 0, sizeof FS); FS.fish = -1; memset(&SWG, 0, sizeof SWG);
     ndir = 0; step_t = 0; idle_time = 0; moved_recent = 0; pit_on = false; pit_t = 0;
-    view_cols = plat_cols; view_rows = plat_rows - sky_rows(plat_rows) - 1;
+    view_cols = plat_cols; view_rows = plat_rows - sky_rows(plat_rows);   // the bottom row is the bar when it shows and ground when it does not
     update_camera();
     populate();
 }
@@ -979,12 +1153,17 @@ void new_game(int slot) {
     if (slot >= 0) save_write(slot);
 }
 
-static void sync_save_fields(void) { SV.seed = W.seed; SV.day = SKY.day; SV.hour_x100 = (int)(SKY.hour * 100.0f); }
+static void sync_save_fields(void) { if (isle_theme < 0) SV.seed = W.seed; SV.day = SKY.day; SV.hour_x100 = (int)(SKY.hour * 100.0f); }
 static float warn_cool;
 void mm_flush(void) {
     if (state == ST_TITLE || cur_slot < 0) return;
     sync_save_fields();
-    if (save_write(cur_slot)) { save_dirty = false; return; }
+    // On an island the save keeps the spot on the shore at home where the boat was boarded, the island itself is never saved.
+    float ox = SV.px, oy = SV.py; int of = SV.face;
+    if (isle_theme >= 0) { SV.px = home_px; SV.py = home_py; SV.face = home_face; }
+    bool wrote = save_write(cur_slot);
+    SV.px = ox; SV.py = oy; SV.face = of;
+    if (wrote) { save_dirty = false; return; }
     if (warn_cool <= 0) { say("Could not save. Is the SD card in?"); warn_cool = 60; }
 }
 void load_game(int slot) {
@@ -997,7 +1176,7 @@ void load_game(int slot) {
     sayf("Welcome back to %s.", W.town);
 }
 static void title_enter(void) {
-    state = ST_TITLE;
+    state = ST_TITLE; isle_theme = -1; hud_pin = false;
     save_scan(slots);
     title_sel = 0;
     for (int i = 0; i < NSLOTS_SAVE; i++) if (slots[i].used) { title_sel = i; break; }
@@ -1047,7 +1226,9 @@ static void apply_menu(int id) {
         case M_GUIDE: state = ST_GUIDE; break;
         case M_ELEM: state = ST_ELEM; break;
         case M_HELP: state = ST_HELP; break;
-        case M_TEXT: plat_set_font((plat_font + 1) % 3); view_cols = plat_cols; view_rows = plat_rows - sky_rows(plat_rows) - 1; update_camera(); state = ST_PLAY; sayf("Text size %d of 3.", plat_font + 1); break;
+        case B_HOME: sail_begin(1, 0); break;
+        case B_ISLE0: case B_ISLE0 + 1: case B_ISLE0 + 2: sail_begin(0, id - B_ISLE0); break;
+        case M_TEXT: plat_set_font((plat_font + 1) % 3); view_cols = plat_cols; view_rows = plat_rows - sky_rows(plat_rows); update_camera(); state = ST_PLAY; sayf("Text size %d of 3.", plat_font + 1); break;
         case M_TITLE: mm_flush(); title_enter(); break;
         case M_MODE1: mm_flush(); plat_quit(); state = ST_PLAY; break;
         default: state = ST_PLAY; break;
@@ -1064,6 +1245,14 @@ static void shop_sell(int mode) {
     build_shop_list();
     if (mode == 2) mm_flush();
 }
+static void buy_magic(void) {
+    int c = bag_magic_cost();
+    if (!c) { say("You already have the Magic Bag. Press x to stretch it."); return; }
+    if (SV.money < c) { sayf("The Magic Bag costs %d acorns.", c); return; }
+    SV.money -= c; SV.magic = 1; SV.stretch = 0; save_dirty = true;
+    say("You got the Magic Bag! Press x to double or quadruple its size.");
+    mm_flush();
+}
 static void shop_key(uint16_t hid) {
     if (POP.open) {
         int id = pop_key(hid);
@@ -1072,6 +1261,7 @@ static void shop_key(uint16_t hid) {
         if (id == S_ALL1) shop_sell(1);
         else if (id == S_EVERY) shop_sell(2);
         else if (id == S_BAG) { int c = bag_upgrade_cost(); if (c && SV.money >= c) { SV.money -= c; SV.bag_lvl++; save_dirty = true; sayf("Your bag now holds %d things.", bag_cap()); } else say("Not enough acorns yet."); }
+        else if (id == S_MAGIC) buy_magic();
         return;
     }
     char ch = hid_char(hid);
@@ -1082,10 +1272,20 @@ static void shop_key(uint16_t hid) {
     else if (ch == 'a') shop_sell(1);
     else if (ch == 's') shop_sell(2);
     else if (ch == 'u') { int c = bag_upgrade_cost(); if (c && SV.money >= c) { SV.money -= c; SV.bag_lvl++; save_dirty = true; sayf("Your bag now holds %d things.", bag_cap()); } else if (c) say("Not enough acorns yet."); else say("Your bag is as big as it gets."); }
+    else if (ch == 'w') buy_magic();
+    else if (ch == 'x') bag_stretch_next();
     else if (ch == 'm') open_shop_menu();
 }
 
+void mm_chord(void) { ctrl_chord = true; }
 void mm_key(uint16_t hid, bool down) {
+    // Ctrl on its own, pressed and let go with no other key between, picks the next tool.
+    if (hid == K_LCTRL) {
+        if (down) ctrl_chord = false;
+        else if (!ctrl_chord && state == ST_PLAY) next_tool();
+        return;
+    }
+    if (down) ctrl_chord = true;
     if (!down) return;
     char ch = hid_char(hid);
     switch (state) {
@@ -1111,12 +1311,17 @@ void mm_key(uint16_t hid, bool down) {
                 if (idle_time > 0.12f && FS.st != FS_FIGHT) step_t = 0;
             }
             else if (hid == K_SPACE || hid == K_ENTER) { if (FS.st != FS_FIGHT) do_action(); }
-            else if (hid == K_TAB) { int t = (SV.tool + 1) % NTOOLS; if (t == TOOL_SHOVEL && !SV.has_shovel) t = TOOL_NET; set_tool(t); }
+            else if (hid == K_TAB) next_tool();
             else if (hid == K_1) set_tool(TOOL_NET);
             else if (hid == K_1 + 1) set_tool(TOOL_ROD);
             else if (hid == K_1 + 2) set_tool(TOOL_SHOVEL);
-            else if (hid == K_ESC) { if (FS.st != FS_NONE && FS.st != FS_FIGHT) { fish_stop(); say("You reeled the line in."); } else open_menu(); }
+            else if (hid == K_ESC) {   // a line in the water is reeled in first, then Esc shows the top and bottom, and Esc again opens the menu
+                if (FS.st != FS_NONE && FS.st != FS_FIGHT) { fish_stop(); say("You reeled the line in."); }
+                else if (!hud_pin) hud_pin = true;
+                else { hud_pin = false; open_menu(); }
+            }
             else if (ch == 'm') open_menu();
+            else if (ch == 'x') bag_stretch_next();
             else if (ch == 'b') { build_bag_list(); state = ST_BAG; }
             else if (ch == 'g') state = ST_GUIDE;
             else if (ch == 'e') state = ST_ELEM;
@@ -1138,6 +1343,7 @@ void mm_key(uint16_t hid, bool down) {
         }
         case ST_BAG:
             if (hid == K_ESC || ch == 'b') state = ST_PLAY;
+            else if (ch == 'x') bag_stretch_next();
             else if (hid == K_UP) { if (nbag) bag_sel = bag_sel > 0 ? bag_sel - 1 : nbag - 1; }
             else if (hid == K_DOWN) { if (nbag) bag_sel = bag_sel + 1 < nbag ? bag_sel + 1 : 0; }
             break;
@@ -1177,8 +1383,15 @@ void mm_update(float dt) {
     if (dt > 0.1f) dt = 0.1f;
     tsim += dt;
     if (MSG_T > 0) MSG_T -= dt;
+    if (tool_flash > 0) tool_flash -= dt;
     if (warn_cool > 0) warn_cool -= dt;
+    if (state != ST_PLAY) hud_pin = false;
     switch (state) {
+        case ST_SAIL:
+            sky_update(dt);
+            sail_t += dt;
+            if (sail_t >= SAIL_SECS) { if (sail_home) arrive_home(); else arrive_island(); }
+            break;
         case ST_TITLE: case ST_CONFIRM:
             sky_update(dt * 9.0f);
             SKY.wx = WX_CLEAR; SKY.wx_left = 99; SKY.cover += (0.2f - SKY.cover) * dt;
@@ -1198,7 +1411,7 @@ void mm_update(float dt) {
             if (FS.st != FS_NONE) fish_update(dt);
             swing_update(dt);
             crits_update(dt);
-            for (int i = 0; i < nvil; i++) vil_update(&VIL[i], dt);
+            if (isle_theme < 0) for (int i = 0; i < nvil; i++) vil_update(&VIL[i], dt);
             update_camera();
             save_timer += dt;
             if (save_dirty && save_timer > 15.0f && cur_slot >= 0) { mm_flush(); save_timer = 0; }

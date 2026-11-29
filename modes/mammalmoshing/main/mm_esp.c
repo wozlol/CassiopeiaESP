@@ -91,6 +91,7 @@ void plat_power_off(void) {
     mm_flush();
     display_sleep(true);
     if (!a11_keys_prepare_sleep()) { display_sleep(false); return; }
+    status_led_off(true);
     status_led_override(false, 0, 0, 0);   // the back light goes dark first, it keeps its last color through sleep otherwise
     display_power_off();
     a11_keys_deep_sleep();
@@ -101,6 +102,8 @@ void app_main(void) {
     ESP_LOGI(TAG, "reset reason %d", (int)why);
     launcher_guard_start();
     display_init();
+    status_led_start();   // battery glow, held at the dimmest level whatever the screen brightness is
+    status_led_set_brightness(1);
     settings_init();
     int bi = settings_get("bl", 5);
     bright_idx = bi < 0 || bi > 5 ? 5 : bi;
@@ -121,7 +124,7 @@ void app_main(void) {
         a11_event_t ev;
         while (xQueueReceive(q, &ev, 0) == pdTRUE) {
             if (ev.down && ev.code == A11_KEY_OFF) { plat_power_off(); continue; }
-            if (ev.down && ev.code == A11_KEY_BACKLIGHT) { plat_bright(a11_keys_down(A11_HID_LEFT_CTRL) ? -1 : 1); continue; }
+            if (ev.down && ev.code == A11_KEY_BACKLIGHT) { mm_chord(); plat_bright(a11_keys_down(A11_HID_LEFT_CTRL) ? -1 : 1); continue; }
             if (ev.code >= 0x100) continue;
             if (ev.code == A11_HID_ESCAPE && a11_keys_down(A11_HID_LEFT_GUI)) continue;   // GUI and Esc held goes to the loader, handled elsewhere
             mm_key(ev.code, ev.down);

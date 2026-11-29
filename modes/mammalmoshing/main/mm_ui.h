@@ -42,6 +42,15 @@ typedef struct { char title[32]; PopItem it[12]; int n, sel; bool open; } Popup;
 extern Popup POP;
 
 extern int confirm_slot;
+extern bool hud_pin;                // Esc showed the top and bottom, they stay until the next move
+extern float tool_flash;            // seconds left of showing the tools after a tool change
+extern int isle_theme;              // -1 at home, otherwise which magic island
+extern char isle_name[32];
+extern float sail_t;
+extern int sail_home;               // 1 when the boat is going home
+extern int sail_theme;
+bool isle_tint(int *r, int *g, int *b, int *amt);   // the colour an island washes over the ground, false at home
+const char *isle_kind(int theme);
 extern int new_item_flash;
 
 void net_rect(int face, int *x0, int *y0, int *x1, int *y1);

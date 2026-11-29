@@ -169,11 +169,35 @@ static void bot_net(int n) {
     }
 }
 static void bot_shop(void) {
+    if (isle_theme >= 0) return;
     Vil *sk = &VIL[1];
     if (sk->state == 0) return;
     if (!nav_to((int)sk->x, (int)sk->y + 1, 80)) return;
     face(3); bot_tap(K_SPACE); wait_secs(0.3f); end_dialogs();
-    if (state == ST_SHOP) { bot_tap('s' - 'a' + 4); bot_tap('u' - 'a' + 4); bot_tap('u' - 'a' + 4); bot_tap(K_ESC); bot_stat[6]++; }
+    if (state == ST_SHOP) { bot_tap('s' - 'a' + 4); bot_tap('u' - 'a' + 4); bot_tap('u' - 'a' + 4); bot_tap('w' - 'a' + 4); bot_tap(K_ESC); bot_stat[6]++; }
+}
+// stands on the beach, faces the boat and presses Space
+static bool bot_boat(void) {
+    if (W.boat_x < 0) return false;
+    if (!nav_to(W.dock_x, W.dock_y, 90)) return false;
+    int d = W.boat_x > W.dock_x ? 0 : W.boat_x < W.dock_x ? 1 : W.boat_y > W.dock_y ? 2 : 3;
+    for (int i = 0; i < 10 && SV.face != d; i++) { face(d); wait_secs(0.2f); }
+    bot_tap(K_SPACE);
+    return state == ST_MENU;
+}
+static int isle_caught[8], isle_ex[8];
+static void bot_isle(int pick) {
+    if (isle_theme >= 0) return;
+    if (!bot_boat()) return;
+    bot_tap((uint16_t)(K_1 + pick)); wait_secs(3.0f);
+    if (isle_theme < 0) return;
+    bot_stat[7]++;
+    int t = isle_theme, before = bag_total();
+    bot_tap(K_1 + 2);
+    bot_dig(12); bot_net(3); bot_fish(2);
+    isle_caught[t] += bag_total() - before;
+    for (int i = 0; i < NSP; i++) if (SV.bag[i] && SP[i].price >= 1500 && SP[i].rar >= 4) isle_ex[t] += SV.bag[i];
+    if (bot_boat()) { bot_tap('h' - 'a' + 4); wait_secs(3.0f); }
 }
 static void bot_chaos(float secs) {
     float t0 = bot_t;
@@ -185,6 +209,7 @@ static void bot_chaos(float secs) {
             else if (r < 60) bot_tap(K_SPACE);
             else if (r < 70) bot_tap(K_TAB);
             else if (r < 78) bot_tap(K_1 + rand() % 3);
+            else if (r < 80) bot_tap('x' - 'a' + 4);
             else if (r < 82) bot_tap(K_ESC);
             else if (r < 85) bot_tap('b' - 'a' + 4);
             else if (r < 88) bot_tap('g' - 'a' + 4);
@@ -214,6 +239,7 @@ static void bot_play(float secs, unsigned seed) {
         else if (r < 4) bot_fish(1 + rand() % 3);
         else if (r < 6) bot_net(2 + rand() % 3);
         else if (r < 8) bot_shop();
+        else if (r == 8) bot_isle(rand() % 3);
         else bot_chaos(8 + rand() % 20);
         if (bag_total() >= bag_cap() - 1) bot_shop();
     }
@@ -293,8 +319,52 @@ int main(int argc, char **argv) {
         mm_flush();
         // load it back and compare
         Save before = SV; mm_init(); load_game(0);
-        if (memcmp(before.bag, SV.bag, sizeof SV.bag) || before.money != SV.money || before.seed != SV.seed) { fprintf(stderr, "SAVE MISMATCH\n"); return 1; }
+        if (memcmp(before.bag, SV.bag, sizeof SV.bag) || before.money != SV.money || before.seed != SV.seed || before.magic != SV.magic || before.stretch != SV.stretch) { fprintf(stderr, "SAVE MISMATCH\n"); return 1; }
         printf("save and load agree\n");
+        return 0;
+    }
+    if (!strcmp(mode, "isle")) {
+        use_save = true; plat_set_font(1); mm_init(); run(0.2f);
+        new_game(0); SV.has_shovel = true; SV.money = 30000; bot_end = 1e9f; bot_t = 0;
+        srand(5);
+        run(20); printf("shopkeeper state %d at %.0f,%.0f, hour %.1f\n", VIL[1].state, VIL[1].x, VIL[1].y, SKY.hour);
+        // buy the Magic Bag at the shop, stretch it, check the size
+        bot_shop();
+        printf("magic %d, bag holds %d\n", SV.magic, bag_cap());
+        if (!SV.magic) { fprintf(stderr, "the Magic Bag was not bought\n"); return 1; }
+        int c1 = bag_cap(); bag_stretch_next(); int c2 = bag_cap(); bag_stretch_next(); int c4 = bag_cap(); bag_stretch_next();
+        printf("sizes %d %d %d then %d\n", c1, c2, c4, bag_cap());
+        if (c2 != 2 * c1 || c4 != 4 * c1 || bag_cap() != c1) { fprintf(stderr, "stretch sizes are wrong\n"); return 1; }
+        for (int round = 0; round < 10; round++) {
+            Save keep = SV;
+            World homew = W;
+            if (!bot_boat()) { fprintf(stderr, "no boat menu in round %d, boat %d,%d dock %d,%d player %.0f,%.0f state %d face %d front obj %d\n", round, W.boat_x, W.boat_y, W.dock_x, W.dock_y, SV.px, SV.py, state, SV.face, W.o[W.boat_y][W.boat_x]); return 1; }
+            bot_tap((uint16_t)(K_1 + round % 3)); if (round == 0) { wait_secs(1.0f); shot(dir, "sail"); } wait_secs(3.0f);
+            if (isle_theme < 0) { fprintf(stderr, "did not arrive\n"); return 1; }
+            printf("round %d: %s, a %s island, boat %d,%d dock %d,%d\n", round, isle_name, isle_kind(isle_theme), W.boat_x, W.boat_y, W.dock_x, W.dock_y);
+            if (W.boat_x < 0 || (int)SV.px != W.dock_x || (int)SV.py != W.dock_y) { fprintf(stderr, "not on the dock\n"); return 1; }
+            char nm[40]; snprintf(nm, sizeof nm, "island%d", round); set_time(SKY.day, round % 2 ? 10.5f : 22.0f, WX_CLEAR); run(0.3f); MSG_T = 0; shot(dir, nm);
+            int gl = 0; for (int i = 0; i < glint_count(); i++) { int gx, gy; glint_pos(i, &gx, &gy); if (gx >= 0) gl++; }
+            printf("  glints %d\n", gl);
+            int before = bag_total();
+            bot_tap(K_1 + 2); bot_dig(12); bot_net(3); bot_fish(2);
+            printf("  found %d things, bag %d of %d\n", bag_total() - before, bag_total(), bag_cap());
+            // a save while away keeps the spot on the home beach
+            mm_flush(); { Save away = SV; save_read(0); if ((int)SV.px != homew.dock_x || (int)SV.py != homew.dock_y) { fprintf(stderr, "the save kept the island spot, %d,%d\n", (int)SV.px, (int)SV.py); return 1; } SV = away; }
+            if (!bot_boat()) { fprintf(stderr, "no way home in round %d\n", round); return 1; }
+            bot_tap('h' - 'a' + 4); wait_secs(3.0f);
+            if (isle_theme >= 0 || memcmp(&homew.g, &W.g, sizeof W.g)) { fprintf(stderr, "home is not the same after round %d\n", round); return 1; }
+            if (memcmp(keep.holes, SV.holes, sizeof SV.holes) && SV.nholes != keep.nholes) { fprintf(stderr, "home holes changed\n"); return 1; }
+            bot_tap(K_ESC);   // shows the top and bottom
+            printf("  home again at %d,%d, %d acorns\n", (int)SV.px, (int)SV.py, SV.money);
+        }
+        // the exclusives never turn up at home
+        int bad = 0; for (int i = 0; i < 6000; i++) { run(0.1f); for (int k = 0; k < NCRIT; k++) if (CR[k].alive && SP[CR[k].kind].price >= 1500 && SP[CR[k].kind].rar >= 4 && CR[k].kind >= NSP - 10) bad++; if (i > 300) break; }
+        printf("island creatures seen at home: %d\n", bad);
+        if (bad) return 1;
+        mm_flush(); Save before2 = SV; mm_init(); load_game(0);
+        if (before2.magic != SV.magic || before2.stretch != SV.stretch || memcmp(before2.bag, SV.bag, sizeof SV.bag)) { fprintf(stderr, "SAVE MISMATCH\n"); return 1; }
+        printf("isle test passed, magic %d stretch %d\n", SV.magic, SV.stretch);
         return 0;
     }
     if (!strcmp(mode, "nettest")) {
@@ -481,7 +551,8 @@ int main(int argc, char **argv) {
     { Vil *sk = &VIL[1]; teleport(sk->x, sk->y + 1); SV.face = 3; run(0.1f); tap(K_SPACE); run(2); while (state == ST_DIALOG) { tap(K_SPACE); run(1.5f); } shot(dir, "s4_shop"); tap('m' - 'a' + 4); run(0.1f); shot(dir, "s5_shop_menu"); tap(K_ESC); tap(K_ESC); }
     tap('g' - 'a' + 4); run(0.1f); shot(dir, "s6_guide"); tap(K_RIGHT); tap(K_RIGHT); tap(K_RIGHT); tap(K_DOWN); run(0.1f); shot(dir, "s6b_guide_mammals"); tap(K_ESC);
     tap('e' - 'a' + 4); run(0.1f); shot(dir, "s7_elements"); tap(K_DOWN); tap(K_RIGHT); run(0.1f); shot(dir, "s7b_elements"); tap(K_ESC);
-    tap(K_ESC); run(0.1f); shot(dir, "s8_menu"); tap(K_ESC);
+    run(5); MSG_T = 0; shot(dir, "s8a_bars_away"); tap(K_ESC); run(0.1f); shot(dir, "s8b_esc_once"); tap(K_ESC); run(0.1f); shot(dir, "s8_menu"); tap(K_ESC);
+    say("Caught a Monarch! Worth 280."); run(0.1f); shot(dir, "s8c_message"); mm_key(K_1 + 1, true); run(0.1f); shot(dir, "s8d_tool_over_message"); run(2.0f); shot(dir, "s8e_back_to_message"); MSG_T = 0; mm_key(K_LCTRL, true); mm_key(K_LCTRL, false); run(0.1f); shot(dir, "s8f_ctrl_tool"); run(2.0f);
     {
         int fx = -1, fy = -1;
         for (int y = 3; y < MAP_H - 3 && fx < 0; y++) for (int x = 3; x < MAP_W - 3; x++) if (walkable(x, y) && W.g[y][x + 1] == T_RIVER && W.g[y][x + 2] == T_RIVER && W.g[y][x + 3] == T_RIVER && abs(x - W.plaza_x) < 40) { fx = x; fy = y; break; }

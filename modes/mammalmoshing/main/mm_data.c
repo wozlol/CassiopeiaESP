@@ -117,6 +117,17 @@ const Species SP[] = {
     SPC("Crab", C_FISH, U'∩', 0xE06040, H_SEA | H_SAND, DP_DAY | DP_DUSK, S_NOWINTER, X_ANY, 1, 90, 12, 0, M_SWIM, 3, "A crab walks sideways because of the way its legs bend."),
     SPC("Flounder", C_FISH, U'·', 0xA89870, H_SEA, DP_DAY, S_ALL, X_ANY, 2, 160, 12, 0, M_SWIM, 3, "A flounder is born with an eye on each side. One eye slowly slides over to the other."),
     SPC("Ocean Sunfish", C_FISH, U'·', 0xA0A8B0, H_SEA, DP_DAY, S_SUMMER | S_AUTUMN, X_ANY, 5, 3000, 8, 0, M_SWIM, 8, "The ocean sunfish is the heaviest bony fish. It lays hundreds of millions of eggs."),
+    // ---- magic island creatures, two for each island, they live nowhere else ----
+    SPC("Mandarin Fish", C_FISH, U'·', 0x30B8F0, H_SEA, DP_ALL, S_ALL, X_ANY, 5, 2400, 10, 0, M_SWIM, 4, "A mandarin fish wears a slimy coat that smells and tastes awful, so very little tries to eat it."),
+    SPC("Blue Tang", C_FISH, U'·', 0x2858E8, H_SEA, DP_ALL, S_ALL, X_ANY, 4, 1500, 22, 0, M_SWIM, 3, "A blue tang has a sharp spine by its tail, like a scalpel. Its whole family is called surgeonfish."),
+    SPC("Marine Iguana", C_REPT, U'ł', 0x585860, H_ANY, DP_ALL, S_ALL, X_ANY, 5, 2600, 40, 3, M_SCURRY, 0, "A marine iguana dives into the sea to eat seaweed, then sneezes out the extra salt."),
+    SPC("Wekiu Bug", C_BUG, U'·', 0xC04828, H_ANY, DP_ALL, S_ALL, X_ANY, 4, 1900, 30, 2, M_HOP, 0, "The wekiu bug lives high on a cold volcano and eats insects the wind blows up the slope."),
+    SPC("Arctic Fox", C_MAM, U'f', 0xF0F4F8, H_ANY, DP_ALL, S_ALL, X_ANY, 5, 3000, 48, 4, M_SCURRY, 0, "An arctic fox grows a thick white coat for winter and turns brown for summer."),
+    SPC("Snowy Owl", C_BIRD, U'♪', 0xF4F6FA, H_ANY, DP_ALL, S_ALL, X_ANY, 5, 2800, 24, 5, M_BIRD, 0, "A snowy owl hunts in daylight, because summer on the Arctic tundra has no real night."),
+    SPC("Poison Dart Frog", C_AMPH, U'ö', 0x2860F0, H_ANY, DP_ALL, S_ALL, X_ANY, 4, 2200, 28, 3, M_HOP, 0, "A wild poison dart frog gets its poison from the ants and mites it eats. Frogs raised without them are harmless."),
+    SPC("Scarlet Macaw", C_BIRD, U'♪', 0xF02820, H_ANY, DP_ALL, S_ALL, X_ANY, 5, 3200, 26, 6, M_BIRD, 0, "Macaws eat clay from river banks. The clay may help them cope with toxins in the seeds they eat."),
+    SPC("Fennec Fox", C_MAM, U'F', 0xE8C898, H_ANY, DP_ALL, S_ALL, X_ANY, 5, 3000, 50, 4, M_SCURRY, 0, "A fennec fox has the biggest ears of any fox. They shed heat and hear prey moving under the sand."),
+    SPC("Thorny Devil", C_REPT, U'ł', 0xC89038, H_ANY, DP_ALL, S_ALL, X_ANY, 4, 2500, 18, 2, M_SCURRY, 0, "A thorny devil drinks by touching damp sand with its skin. Tiny grooves carry the water to its mouth."),
 };
 const int NSP = sizeof SP / sizeof SP[0];
 _Static_assert(sizeof SP / sizeof SP[0] <= NSP_MAX, "NSP_MAX is too small");
