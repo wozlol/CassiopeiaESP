@@ -606,7 +606,7 @@ static void draw_wifi(void) {
     else if (net_has_saved() || net_state() != NET_IDLE) snprintf(b, sizeof b, " %s: %s%s", net_ssid(), net_state_text(), net_state() == NET_CONNECTING ? spinner() : "");
     else snprintf(b, sizeof b, " Pick your Wi-Fi network");
     int r = ov_text(r0, 0, b, end) + 1;
-    if (scanning) { ov_text(r, 1, "Looking for networks ...", end); footer("       Please wait"); return; }   // the spaces keep the words clear of the corner hourglass
+    if (scanning) { ov_text(r, 1, "Looking for networks ...", end); return; }   // no words on the bottom row, the corner hourglass is the sign it is working
     if (nap == 0) ov_text(r, 1, "No networks found. Press r to look again, or o to type the name. A phone hotspot may only show while its Personal Hotspot screen is open.", end);
     else draw_list(r, end, nap, wifi_sel, ap_item);
     footer(hint);
