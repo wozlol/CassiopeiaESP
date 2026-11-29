@@ -8,6 +8,8 @@
 #include "a11_keys.h"
 #include "app_switch.h"
 #include "display.h"
+#include "esp_attr.h"
+#include "esp_freertos_hooks.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -209,6 +211,39 @@ static bool autofire, boosting;
 static float flash, shake, gem_timer, play_time;
 static char msg[40];
 static char start_why[40];   // why the cyberdeck last started, shown on the title screen
+static char start_why2[64];  // after a crash, which parts had stopped running, see the crash recorder below
+
+// ---------- crash recorder
+// A small task writes, every 250 ms, how long ago each part last made progress into memory that survives a watchdog restart.
+// After a crash the title screen shows it: the game loop, the screen task and the idle task of each core.
+static volatile uint32_t loop_count, idle_count[2];
+static volatile uint8_t loop_stage;   // 1 keys, 2 update, 3 render, 4 draw to screen, 5 waiting
+static RTC_NOINIT_ATTR struct { uint32_t magic; uint16_t loop_ms, disp_ms, idle0_ms, idle1_ms; uint8_t stage, state; uint16_t speed; } rec;
+#define REC_MAGIC 0x41534349u
+static bool idle_hook0(void) { idle_count[0]++; return true; }
+static bool idle_hook1(void) { idle_count[1]++; return true; }
+static void monitor_task(void *arg) {
+    uint32_t last[4] = {0, 0, 0, 0};
+    int64_t moved[4];
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < 4; i++) moved[i] = t0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        int64_t now = esp_timer_get_time();
+        uint32_t cur[4] = {loop_count, display_frames(), idle_count[0], idle_count[1]};
+        uint16_t age[4];
+        for (int i = 0; i < 4; i++) {
+            if (cur[i] != last[i]) { last[i] = cur[i]; moved[i] = now; }
+            int64_t ms = (now - moved[i]) / 1000;
+            age[i] = ms > 65000 ? 65000 : (uint16_t)ms;
+        }
+        rec.loop_ms = age[0]; rec.disp_ms = age[1]; rec.idle0_ms = age[2]; rec.idle1_ms = age[3];
+        rec.stage = loop_stage; rec.state = (uint8_t)state;
+        float sp = sqrtf(dot3(ship.v, ship.v));
+        rec.speed = (uint16_t)(sp > 60000 ? 60000 : sp);
+        rec.magic = REC_MAGIC;
+    }
+}
 static float msg_t;
 
 static const float ROCK_RAD[3] = {10.0f, 5.0f, 2.4f};
@@ -669,6 +704,7 @@ static void render_overlay(void) {
         put_text(cx - 5, top + 10, b, gold);
         put_text(cx - 8, top + 12, "ENTER to launch", gold);
         put_text(cx - (int)strlen(start_why) / 2, top + 14, start_why, COL(H_STAR, 3));
+        if (start_why2[0]) put_text(cx - (int)strlen(start_why2) / 2, top + 15, start_why2, COL(H_STAR, 3));
     } else if (state == ST_PAUSE) {
         put_text(cx - 3, rows / 2, "PAUSED", gold);
         put_text(cx - 9, rows / 2 + 1, "P or ENTER resumes", hud);
@@ -706,6 +742,7 @@ static void render(void) {
     render_world();
     if (state != ST_TITLE) render_hud();
     render_overlay();
+    loop_stage = 4;
     present();
 }
 
@@ -869,8 +906,17 @@ void app_main(void) {
     snprintf(start_why, sizeof start_why, "Last start: %s", why == ESP_RST_POWERON ? "power on" : why == ESP_RST_SW ? "restart by software" : why == ESP_RST_DEEPSLEEP ? "woke from Off" :
              why == ESP_RST_PANIC ? "CRASH (panic)" : why == ESP_RST_BROWNOUT ? "POWER DIP (brownout)" : why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ? "CRASH (watchdog)" : why == ESP_RST_EXT ? "reset pin" : "other");
     ESP_LOGI(TAG, "reset reason %d", (int)why);
+    bool crashed = why == ESP_RST_PANIC || why == ESP_RST_BROWNOUT || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
+    if (crashed && rec.magic == REC_MAGIC) {
+        snprintf(start_why2, sizeof start_why2, "Stalled: loop %.1f screen %.1f idle %.1f/%.1f s stage %d", rec.loop_ms / 1000.0f, rec.disp_ms / 1000.0f, rec.idle0_ms / 1000.0f, rec.idle1_ms / 1000.0f, rec.stage);
+        ESP_LOGW(TAG, "before the crash: %s, stage %d, state %d, speed %d", start_why2, rec.stage, rec.state, rec.speed);
+    }
+    rec.magic = 0;
     launcher_guard_start();
     display_init();
+    esp_register_freertos_idle_hook_for_cpu(idle_hook0, 0);
+    esp_register_freertos_idle_hook_for_cpu(idle_hook1, 1);
+    xTaskCreate(monitor_task, "mon", 3072, NULL, 7, NULL);
     settings_init();
     static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
     int bi = settings_get("bl", 5);
@@ -906,8 +952,10 @@ void app_main(void) {
         if (dt > 0.05f) dt = 0.05f;
         a11_event_t ev;
         touch_event_t te;
+        loop_stage = 1;
         while (xQueueReceive(q, &ev, 0) == pdTRUE) handle_key(ev);
         while (xQueueReceive(tq, &te, 0) == pdTRUE) { }
+        loop_stage = 2;
         if (state == ST_TITLE) {
             ship.throttle = 0.25f; ship.inv = 1.0f;
             rotate_ship(0.15f * dt, 0, 0);
@@ -930,9 +978,12 @@ void app_main(void) {
         } else if (state == ST_DEAD) {
             update_world(dt, false);
         }
+        loop_stage = 3;
         render();
+        loop_count++;
         frames++;
         if (now - fps_t > 5000000) { ESP_LOGI(TAG, "fps %.1f rocks %d gems %d", frames * 1e6f / (now - fps_t), rocks_alive(), gems_alive()); frames = 0; fps_t = now; }
+        loop_stage = 5;
         vTaskDelay(1);
     }
 }
