@@ -10,6 +10,7 @@
 #include "a11_font.h"
 #include "clipboard.h"
 #include "tunnel.h"
+#include "qr.h"
 #include "webadmin.h"
 #include "app_switch.h"
 #include "display.h"
@@ -49,7 +50,7 @@
 #define HID_DOWN 81
 #define HID_UP 82
 
-typedef enum { UI_OFF, UI_MENU, UI_CLIP, UI_CLIP_NEW, UI_GRAB, UI_STATUS, UI_WIFI, UI_INPUT, UI_PC, UI_FIND, UI_SESS, UI_BUSY, UI_MSG, UI_CONFIRM, UI_SEC, UI_SEC_CAPTURE, UI_LOCK, UI_CLIP_EDIT, UI_BATT, UI_HIST, UI_DROP, UI_THEMED, UI_THEME_LOAD, UI_TS, UI_SYNC, UI_WEB } ui_state_t;
+typedef enum { UI_OFF, UI_MENU, UI_CLIP, UI_CLIP_NEW, UI_GRAB, UI_STATUS, UI_WIFI, UI_INPUT, UI_PC, UI_FIND, UI_SESS, UI_BUSY, UI_MSG, UI_CONFIRM, UI_SEC, UI_SEC_CAPTURE, UI_LOCK, UI_CLIP_EDIT, UI_BATT, UI_HIST, UI_DROP, UI_THEMED, UI_THEME_LOAD, UI_TS, UI_SYNC, UI_WEB, UI_TS_QR } ui_state_t;
 enum { M_SESS, M_CLIP, M_LIBRARY, M_FILES, M_SHARE, M_WIFI, M_PC, M_THEME, M_THEMED, M_TS, M_FONT, M_BRIGHT, M_BG, M_CAPSKEY, M_WEB, M_BATT, M_SEC, M_STATUS, M_LOADER, M_COUNT };
 typedef enum { IN_WIFI_NAME, IN_WIFI_PASS, IN_PC_HOST, IN_SESS_NAME, IN_SESS_RENAME, IN_PIN_NEW, IN_PIN_CONFIRM, IN_PC_AWAY, IN_THEME_NAME, IN_TS_KEY } input_kind_t;
 typedef enum { BUSY_WIFI, BUSY_FIND, BUSY_LIST, BUSY_PAIR, BUSY_ATTACH, BUSY_KILL, BUSY_RENAME, BUSY_HIST, BUSY_DROPLIST, BUSY_DROPGET, BUSY_SYNC } busy_t;
@@ -72,7 +73,7 @@ static int input_len;
 // networking screens
 static net_ap_t aps[32];
 static int nap, wifi_sel, sess_sel, nsl;
-static char wifi_target[33], busy_msg[100], msg_text[360], in_prompt[80];
+static char wifi_target[33], busy_msg[100], msg_text[360], in_prompt[200];
 static input_kind_t in_kind;
 static bool in_secret, in_reveal;
 static ui_state_t in_back, msg_back;
@@ -431,7 +432,7 @@ static void draw_typed(int row0, int end, bool hide) {
 
 static void draw_new(void) {
     ov_clear();
-    const char *hint = " Enter save   Esc cancel";
+    const char *hint = " Enter save   Ctrl Backspace clears all   Esc cancel";
     int end = orows - foot_h(hint);
     int r = ov_text(header("New clipboard entry") + 1, 1, "Type the text, Enter saves, Esc cancels.", end);
     draw_typed(r + 1, end, false);
@@ -520,7 +521,7 @@ static void draw_msg(void) {
 
 static void draw_input(void) {
     ov_clear();
-    const char *hint = in_secret ? " Enter done   Tab show or hide   Esc cancel" : " Enter done   Esc cancel";
+    const char *hint = in_secret ? " Enter done   Tab show or hide   Ctrl Backspace clears all   Esc cancel" : " Enter done   Ctrl Backspace clears all   Esc cancel";
     int end = orows - foot_h(hint);
     int r = ov_text(header("Type") + 1, 1, in_prompt, end);
     draw_typed(r + 1, end, in_secret && !in_reveal);
@@ -566,15 +567,15 @@ static void pc_item(int i, char *out, size_t cap) {
     if (i == pc_slot) c = pc;
     else id_computer_slot_load(i, &c);
     if (!c.fp[0]) snprintf(out, cap, " %d  (empty, press Enter to add a computer)", i + 1);
-    else snprintf(out, cap, " %d%s %.30s   %.28s%s%.20s", i + 1, i == pc_slot ? " *" : "  ", c.name, c.host, c.away[0] ? "   away " : "", c.away);
+    else snprintf(out, cap, " %d%s name %.30s   home %.28s   away %.30s", i + 1, i == pc_slot ? " *" : "  ", c.name, c.host, c.away[0] ? c.away : "none");
 }
 
 static void draw_pc(void) {
     ov_clear();
-    const char *hint = " Enter use   a add or pair again   e away address   f forget   Esc back";
+    const char *hint = " Enter use   a set the home address and pair   e set the away address   f forget   Esc back";
     int end = orows - foot_h(hint);
     int r = header("Computers") + 1;
-    r = ov_text(r, 1, "* is the one in use. Enter switches to a computer.", end);
+    r = ov_text(r, 1, "* is the one in use. Enter switches to a computer. Home is the address on your home Wi-Fi. Away is the Tailscale name or number, used on any other network.", end);
     draw_list(r + 1, end, ID_MAX_COMPUTERS, pc_sel, pc_item);
     footer(hint);
 }
@@ -788,7 +789,7 @@ static void key_web(uint16_t code) {
 
 // ---------- Tailscale ----------
 // Switch it on, join with a one-time key or by a login link, and say whether the away address may be used when the home address does not answer.
-enum { T_ON, T_KEY, T_AWAY, T_FORGET, T_COUNT };
+enum { T_ON, T_KEY, T_QR, T_AWAY, T_FORGET, T_COUNT };
 static bool ts_use_away = true;
 static const char *away_for_sessions(void) {
     if (!ts_use_away || tunnel_state() != TUN_CONNECTED || !pc.away[0]) return NULL;
@@ -801,6 +802,7 @@ static const char *away_for_sessions(void) {
 static void ts_item(int i, char *out, size_t cap) {
     if (i == T_ON) snprintf(out, cap, " Tailscale        < %s >", tunnel_enabled() ? "On" : "Off");
     else if (i == T_KEY) snprintf(out, cap, " Join with a key from the Tailscale admin page");
+    else if (i == T_QR) snprintf(out, cap, " Show the login link as a QR code");
     else if (i == T_AWAY) snprintf(out, cap, " Use the away address if home does not answer   < %s >", ts_use_away ? "Yes" : "No");
     else snprintf(out, cap, " Forget this device, wipe its Tailscale keys");
 }
@@ -818,6 +820,37 @@ static void draw_ts(void) {
     draw_list(r + 1, end, T_COUNT, ts_sel, ts_item);
     footer(hint);
 }
+// The Tailscale login link as a QR code on a white page. Each text cell is 2 modules tall, the top one is the cell's text color and the bottom one its
+// background color, drawn with the upper half block. The code is black on white whatever the theme, so every phone camera reads it.
+static void draw_ts_qr(void) {
+    char url[200];
+    unsigned char m[QR_MAX_SIZE * QR_MAX_SIZE];
+    int s = tunnel_login_url(url, sizeof url) ? qr_encode(url, m) : 0;
+    int qrows = (s + 1) / 2, top = orows >= qrows + 4 ? 2 : 1;
+    if (s == 0 || top + qrows >= orows) {
+        ov_clear();
+        const char *hint = " Any key goes back";
+        int end = orows - foot_h(hint);
+        ov_text(header("Login QR code") + 1, 1, s == 0 ? "There is no login link to show right now. Go back and check the Status line." : "The code does not fit the screen at this font size. Make the font smaller in the GUI menu and try again.", end);
+        footer(hint);
+        return;
+    }
+    for (int i = 0; i < ocols * orows; i++) ov[i] = (terminal_cell_t){' ', COLOR_BLACK, COLOR_WHITE, 0};
+    int c0 = (ocols - s) / 2;
+    for (int i = 0; i < qrows; i++) {
+        for (int j = 0; j < s; j++) {
+            if (c0 + j < 0 || c0 + j >= ocols) continue;
+            bool up = m[(2 * i) * s + j], down = 2 * i + 1 < s && m[(2 * i + 1) * s + j];
+            terminal_cell_t *t = &ov[(top + i) * ocols + c0 + j];
+            t->cp = 0x2580;
+            t->fg_color = up ? COLOR_BLACK : COLOR_WHITE;
+            t->bg_color = down ? COLOR_BLACK : COLOR_WHITE;
+        }
+    }
+    int r = top + qrows + 1;
+    if (r + ov_height(url, 1) < orows - 1) ov_text(r, 1, url, orows - 1);
+    ov_put(orows - 1, 1, "Scan it with a phone camera. Any key goes back", 0);
+}
 static void key_ts(uint16_t code) {
     if (code == HID_UP) ts_sel = step(ts_sel, -1, 0, T_COUNT - 1);
     else if (code == HID_DOWN) ts_sel = step(ts_sel, 1, 0, T_COUNT - 1);
@@ -825,6 +858,11 @@ static void key_ts(uint16_t code) {
         if (ts_sel == T_ON) { tunnel_set_enabled(!tunnel_enabled()); }
         else if (ts_sel == T_AWAY) { ts_use_away = !ts_use_away; settings_set("tsaway", ts_use_away); }
         else if (code == HID_ENTER && ts_sel == T_KEY) { input_start(IN_TS_KEY, "Paste or type the one-time key, it starts with tskey-", "", true, UI_TS); redraw(); return; }
+        else if (code == HID_ENTER && ts_sel == T_QR) {
+            char url[200];
+            if (tunnel_login_url(url, sizeof url)) state = UI_TS_QR;
+            else { msg_show(UI_TS, "There is no login link right now. It appears when Tailscale is On and the Status line says Open the link to approve this device. Pick this line again then"); return; }
+        }
         else if (code == HID_ENTER && ts_sel == T_FORGET) { tunnel_forget(); msg_show(UI_TS, "This device is wiped here. Also delete it in the Tailscale admin page, under Machines"); return; }
     }
     else if (code == HID_ESC) state = UI_MENU;
@@ -1408,7 +1446,7 @@ static void key_input(uint16_t code) {
     if (code == HID_ESC) { state = in_back; }
     else if (code == HID_ENTER) { input_done(); }
     else if (code == 43 && in_secret) in_reveal = !in_reveal;
-    else if (code == HID_BACKSPACE) { if (input_len) input[--input_len] = 0; }
+    else if (code == HID_BACKSPACE) { if (ctrl) { input_len = 0; input[0] = 0; } else if (input_len) input[--input_len] = 0; }   // Ctrl Backspace clears the whole field
     else if (c >= 32 && c < 127 && input_len < (int)sizeof input - 1 && input_len < 120) { input[input_len++] = c; input[input_len] = 0; }
     redraw();
 }
@@ -1486,7 +1524,7 @@ static void key_pc(uint16_t code) {
         id_computer_t sel;
         bool have = pc_sel == pc_slot ? (sel = pc, pc.fp[0] != 0) : (id_computer_slot_load(pc_sel, &sel) && sel.fp[0]);
         if (!have) msg_show(UI_PC, "Pair that computer first. Press A on it in the Computer screen");
-        else input_start(IN_PC_AWAY, "Away address: a Tailscale name like wozlap3, or a 100.x address. Empty clears it", sel.away, false, UI_PC);
+        else input_start(IN_PC_AWAY, "Away address of the computer, used on any other network through Tailscale. A Tailscale name like wozlap3, or its number like 100.89.194.12. Empty clears it", sel.away, false, UI_PC);
     }
     else if (c == 'f') {
         if (pc_sel == pc_slot) { id_computer_forget(); memset(&pc, 0, sizeof pc); sess_set_target("", 2222, ""); settings_set_str(ls_key(), ""); last_session[0] = 0; }
@@ -1502,7 +1540,7 @@ static void key_find(uint16_t code) {
     else if (code == HID_DOWN) find_sel = step(find_sel, 1, 0, nfound ? nfound - 1 : 0);
     else if (code == HID_ENTER && nfound) { pair_start(found[find_sel].host, found[find_sel].port, found[find_sel].name); }
     else if (c == 'r') { find_run(); }
-    else if (c == 'a') input_start(IN_PC_HOST, "Address of the computer, like 192.168.1.60", pc.host, false, UI_FIND);
+    else if (c == 'a') input_start(IN_PC_HOST, "Home address of the computer, the number it has on your home Wi-Fi, like 192.168.1.60", pc.host, false, UI_FIND);
     else if (code == HID_ESC) state = UI_MENU;
     redraw();
 }
@@ -1618,6 +1656,8 @@ static void key_edit(uint16_t code) {
 }
 
 static void redraw(void) {
+    // Only the screens where something is typed show a cursor. It stayed where the last typed field left it, flashing over every screen after it.
+    if (state != UI_OFF && state != UI_INPUT && state != UI_CLIP_NEW && state != UI_CLIP_EDIT && state != UI_LOCK) display_set_cursor(0, 0, CURSOR_NONE);
     switch (state) {
         case UI_MENU: draw_menu(); break;
         case UI_CLIP: draw_clip(); break;
@@ -1628,6 +1668,7 @@ static void redraw(void) {
         case UI_DROP: draw_drop(); break;
         case UI_THEMED: draw_themed(); break;
         case UI_TS: draw_ts(); break;
+        case UI_TS_QR: draw_ts_qr(); break;
         case UI_WEB: draw_web(); break;
         case UI_THEME_LOAD: draw_theme_load(); break;
         case UI_HIST: draw_hist(); break;
@@ -1907,7 +1948,7 @@ static void key_new(uint16_t code) {
         if (input_len) { clipboard_add(input); clip_sel = 0; }
         display_set_cursor(0, 0, CURSOR_NONE);
         state = UI_CLIP;
-    } else if (code == HID_BACKSPACE) { if (input_len) input[--input_len] = 0; }
+    } else if (code == HID_BACKSPACE) { if (ctrl) { input_len = 0; input[0] = 0; } else if (input_len) input[--input_len] = 0; }   // Ctrl Backspace clears the whole text
     else if (c >= 32 && c < 127 && input_len < CLIP_MAX_LEN) { input[input_len++] = c; input[input_len] = 0; }
     redraw();
 }
@@ -2157,7 +2198,7 @@ static void key_lock(uint16_t code) {
     if (code == A11_KEY_ON && keystore_unlocked() && held_mask() == wake_mask) { hold_guard = true; hold_guard_t = esp_timer_get_time(); unlock_now(); return; }   // the secret press
     if (now < lockout_until) { snprintf(lock_msg, sizeof lock_msg, "Too many tries, wait a little."); redraw(); return; }
     char c = a11_hid_to_char(code, false, false);
-    if (code == HID_BACKSPACE) { if (lock_len) lock_buf[--lock_len] = 0; lock_msg[0] = 0; }
+    if (code == HID_BACKSPACE) { if (ctrl) { lock_len = 0; lock_buf[0] = 0; } else if (lock_len) lock_buf[--lock_len] = 0; lock_msg[0] = 0; }   // Ctrl Backspace clears every digit
     else if (code == HID_ENTER) {
         snprintf(lock_msg, sizeof lock_msg, "Checking the PIN...");
         redraw();
@@ -2475,6 +2516,7 @@ bool ui_handle(a11_event_t *evp) {
         case UI_DROP: key_drop(code); break;
         case UI_THEMED: key_themed(code); break;
         case UI_TS: key_ts(code); break;
+        case UI_TS_QR: state = UI_TS; redraw(); break;
         case UI_WEB: key_web(code); break;
         case UI_THEME_LOAD: key_theme_load(code); break;
         case UI_HIST: key_hist(code); break;

@@ -1,0 +1,6 @@
+# Needed for the Tailscale link (MicroLink). It adds its WireGuard network interface to lwIP by hand, so that interface has no esp-netif.
+# With the default setting ESP-IDF 6.0.1 reads the interface's state pointer as an esp-netif on every status change and crashes (LoadProhibited
+# in esp_netif_is_netif_up, seen on the handheld 2026-11-29). With the bridge option on, ESP-IDF keeps its esp-netif in a client data slot instead.
+# An interface with no esp-netif then reads as empty, and ESP-IDF skips it. The one slot below is the one the bridge option needs.
+CONFIG_ESP_NETIF_BRIDGE_EN=y
+CONFIG_LWIP_NUM_NETIF_CLIENT_DATA=1
