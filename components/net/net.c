@@ -13,6 +13,7 @@
 #include "freertos/semphr.h"
 #include "lwip/sockets.h"
 #include "esp_timer.h"
+#include "esp_task_wdt.h"
 #include "nvs.h"
 #include "keystore.h"
 #include "nvs_flash.h"
@@ -23,7 +24,9 @@ static char ip[16], ssid_now[33], reason[40];
 static bool wanted, started;
 static int retries;
 
+static volatile bool scan_done;
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) { scan_done = true; return; }
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         ip[0] = 0;
         wifi_event_sta_disconnected_t *d = data;
@@ -131,7 +134,13 @@ static int scan_pass(bool passive, wifi_ap_record_t *recs, int cap) {
     wifi_scan_config_t sc = {.show_hidden = false, .scan_type = passive ? WIFI_SCAN_TYPE_PASSIVE : WIFI_SCAN_TYPE_ACTIVE};
     if (passive) sc.scan_time.passive = 400;
     else { sc.scan_time.active.min = 100; sc.scan_time.active.max = 300; }
-    if (esp_wifi_scan_start(&sc, true) != ESP_OK) return 0;
+    // The scan runs on its own and is waited for in small steps, feeding the watchdog of the calling task: listening alone takes about five seconds and
+    // the two passes together take longer than the six seconds the terminal loop is allowed to stand still.
+    scan_done = false;
+    if (esp_wifi_scan_start(&sc, false) != ESP_OK) return 0;
+    int64_t t0 = esp_timer_get_time();
+    while (!scan_done && esp_timer_get_time() - t0 < 15000000LL) { vTaskDelay(pdMS_TO_TICKS(50)); esp_task_wdt_reset(); }
+    if (!scan_done) { esp_wifi_scan_stop(); return 0; }
     uint16_t n = (uint16_t)cap;
     if (esp_wifi_scan_get_ap_records(&n, recs) != ESP_OK) return 0;
     return n;

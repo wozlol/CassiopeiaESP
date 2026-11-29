@@ -36,6 +36,7 @@ void app_main(void) {
         if (!ev.down) continue;
         if (ev.code == A11_HID_CAPS_LOCK) { caps = !caps; continue; }
         if (gui && ev.code == A11_HID_ESCAPE) {
+            display_busy_mark();   // first thing, so the press is answered at once
             esp_ota_set_boot_partition(esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL));
             esp_restart();
         }

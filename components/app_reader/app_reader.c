@@ -925,12 +925,13 @@ static bool follow_link(int li) {
 }
 
 // ---------- browser ----------
-typedef struct { char name[64]; bool dir, pack, all, hub, files, cam, term, loader; long size; } ent_t;
+typedef struct { char name[64]; bool dir, pack, all, hub, files, cam, term, loader, share; long size; } ent_t;
 static const char *(*files_handler)(void);
 void reader_set_files_handler(const char *(*h)(void)) { files_handler = h; }
-static void (*camera_text)(char *out, size_t cap), (*camera_open)(void), (*vault_handler)(void);
+static void (*camera_text)(char *out, size_t cap), (*camera_open)(void), (*vault_handler)(void), (*share_open)(void);
 static bool start_camera;
 void reader_set_camera_row(void (*text)(char *out, size_t cap), void (*open)(void)) { camera_text = text; camera_open = open; }
+void reader_set_share_row(void (*open)(void)) { share_open = open; }
 void reader_start_camera(void) { start_camera = true; }
 void reader_set_vault_handler(void (*h)(void)) { vault_handler = h; }
 static bool doc_from_files;   // the document on screen came from the file manager, closing it goes back there
@@ -944,6 +945,7 @@ static int ent_cmp(const void *a, const void *b) {
     if (x->all != y->all) return x->all ? -1 : 1;
     if (x->files != y->files) return x->files ? -1 : 1;   // Files comes right under Search
     if (x->cam != y->cam) return x->cam ? -1 : 1;       // and the Camera Folder right under Files
+    if (x->share != y->share) return x->share ? -1 : 1; // and Share hearts under that
     if (x->term != y->term) return x->term ? -1 : 1;     // and the way back to the terminal right under Files
     if (x->loader != y->loader) return x->loader ? -1 : 1;
     if (x->hub != y->hub) return x->hub ? -1 : 1;
@@ -1028,6 +1030,12 @@ static void browse(const char *dir) {
                 ents[nents].dir = true; ents[nents].cam = true;
                 nents++;
             }
+            if (share_open && nents < MAX_ENT) {   // Share hearts, which needs Wi-Fi and so is done by the terminal program
+                memset(&ents[nents], 0, sizeof(ent_t));
+                snprintf(ents[nents].name, sizeof ents[nents].name, "Share hearts (restarts)");
+                ents[nents].dir = true; ents[nents].share = true;
+                nents++;
+            }
         }
     }
     qsort(ents, nents, sizeof(ent_t), ent_cmp);
@@ -1061,7 +1069,7 @@ static void draw_browse(void) {
     else if (nents == 0) { int r = put_flow(2, 1, "No library on this card yet.", ATTR_BOLD); put_flow(r + 1, 1, "Copy the library folder onto the card from a computer, or send it over Wi-Fi from Mode 1. GUI opens the menu.", 0); }
     for (int i = 0; i < visible && top + i < nents; i++) {
         ent_t *x = &ents[top + i];
-        app_icon_t ic = x->hub ? IC_TOPICS : x->all ? IC_SEARCH : x->files ? IC_FILES : x->cam ? IC_CAMERA : x->term ? IC_GUY : x->loader ? IC_EXIT : x->pack ? IC_PACK : x->dir ? IC_FOLDER : IC_FILE;
+        app_icon_t ic = x->hub ? IC_TOPICS : x->all ? IC_SEARCH : x->files ? IC_FILES : x->cam ? IC_CAMERA : x->share ? IC_HEART : x->term ? IC_GUY : x->loader ? IC_EXIT : x->pack ? IC_PACK : x->dir ? IC_FOLDER : IC_FILE;
         if (x->hub || x->all || x->files || x->cam || x->term || x->loader || x->pack || x->dir) snprintf(b, sizeof b, "%.200s", x->name);
         else snprintf(b, sizeof b, "%.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
         int off = top + i == bsel ? marquee_off(list_gen * 4096 + bsel, (int)strlen(b), TC - ICON_COLS) : 0;
@@ -1481,6 +1489,7 @@ static void open_entry(int i) {
     if (x->loader) { to_loader(); return; }
     if (x->files && files_handler) { run_files_row(); return; }
     if (x->cam && camera_open && files_handler) { camera_open(); run_files_row(); return; }
+    if (x->share && share_open) { share_open(); return; }
     if (x->all) { search_all = true; text_mode = true; query[0] = 0; qcur = 0; nres = 0; rsel = 0; results_fresh = false; state = ST_SEARCH; }
     else if (x->pack) {
         int pi = -1;

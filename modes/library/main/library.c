@@ -56,6 +56,14 @@ static void camera_open(void) {   // the folder as thumbnails, on the picture lo
     files_open_at(p, true, pick[0] ? pick : NULL);
 }
 
+// Share hearts needs Wi-Fi, which this program does not have. The terminal program does it: it is asked once, opens the Share hearts screen after the
+// PIN if there is one, and comes back here when the person leaves it.
+static void share_open(void) {
+    settings_set("sharereq", 1);
+    display_busy_mark();
+    if (!app_switch("mode1")) { settings_set("sharereq", 0); display_raw(false); ESP_LOGW(TAG, "the terminal program is not installed"); }
+}
+
 // Off. The back light goes dark first, it keeps its last color through sleep otherwise. If deep sleep cannot be arranged, light sleep until On.
 static void sleep_now(void) {
     status_led_off(true);
@@ -92,6 +100,7 @@ void app_main(void) {
     files_set_menu_handler(run_menu);
     reader_set_files_handler(run_files);
     reader_set_camera_row(camera_text, camera_open);
+    reader_set_share_row(share_open);
     reader_set_vault_handler(files_open_vault);
     bool camera = app_camera_wake() || app_camera_take_request();   // Ctrl held with On, here or from another program
     if (app_camera_resume()) camera = true;                          // On after Off in the Camera Folder: back to the same picture

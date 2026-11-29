@@ -1248,8 +1248,22 @@ static void busy_tick(void) {
     redraw();
 }
 
+static bool share_req;   // the Library asked for Share hearts: it opens as soon as the PIN, if there is one, is done
+static int64_t share_since_us;
 void ui_tick(void) {
     int64_t now = esp_timer_get_time();
+    if (share_req && state == UI_OFF) {   // unlocked and on the terminal
+        if (!share_since_us) share_since_us = now;
+        bool net_ready = net_state() == NET_CONNECTED || !net_has_saved() || now - share_since_us > 8000000LL;   // a saved network gets a few seconds to join first
+        if (net_ready) {
+            share_req = false;
+            launch_app(3);
+            display_busy_mark();
+            app_switch("library");   // back to where it was asked from
+            display_raw(false);      // only reached when the Library is not installed: the terminal is shown again
+            return;
+        }
+    }
     static int64_t last_hb;
     if (now - last_hb > 3000000) {   // a heartbeat in the log, to see which part goes quiet when something freezes
         last_hb = now;
@@ -2555,6 +2569,8 @@ void ui_touch(touch_event_t ev) {
 }
 
 void ui_ready(void) {
+    share_req = settings_get("sharereq", 0) != 0;
+    if (share_req) settings_set("sharereq", 0);   // asked once
     bool opened = false;
     if (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_EXT1)) {   // woken from Off by the On key
         uint16_t codes[16];
