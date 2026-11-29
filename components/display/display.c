@@ -1,6 +1,7 @@
 // Text display for the A-11 on the ST7796 SPI panel. Each text row is composed into a small DMA buffer from the
 // cell buffer and sent to the panel, only rows that changed are sent. No full frame buffer is needed.
 #include "display.h"
+#include "queued_io.h"
 #include <stdlib.h>
 #include <string.h>
 #include "a11_font.h"
@@ -367,8 +368,12 @@ esp_err_t display_init(void) {
     spi_bus_config_t bus = {.mosi_io_num = BOARD_LCD_MOSI, .miso_io_num = -1, .sclk_io_num = BOARD_LCD_SCLK, .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = W * 32 * 2};
     ESP_ERROR_CHECK(spi_bus_initialize(BOARD_LCD_HOST, &bus, SPI_DMA_CH_AUTO));
     esp_lcd_panel_io_handle_t io;
+#ifdef A11_DISPLAY_QUEUED_IO
+    ESP_ERROR_CHECK(a11_queued_io_new(BOARD_LCD_HOST, BOARD_LCD_CS, BOARD_LCD_DC, BOARD_LCD_PCLK_HZ, on_color_done, NULL, &io));
+#else
     esp_lcd_panel_io_spi_config_t ioc = {.dc_gpio_num = BOARD_LCD_DC, .cs_gpio_num = BOARD_LCD_CS, .pclk_hz = BOARD_LCD_PCLK_HZ, .lcd_cmd_bits = 8, .lcd_param_bits = 8, .spi_mode = 0, .trans_queue_depth = 4, .on_color_trans_done = on_color_done};
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)BOARD_LCD_HOST, &ioc, &io));
+#endif
     esp_lcd_panel_dev_config_t pc = {.reset_gpio_num = BOARD_LCD_RST, .rgb_ele_order = BOARD_LCD_BGR ? LCD_RGB_ELEMENT_ORDER_BGR : LCD_RGB_ELEMENT_ORDER_RGB, .bits_per_pixel = 16};
     ESP_ERROR_CHECK(esp_lcd_new_panel_st7796(io, &pc, &panel));
     esp_lcd_panel_reset(panel);

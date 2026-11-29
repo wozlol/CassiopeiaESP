@@ -39,7 +39,17 @@ static const char *TAG = "asciiroids";
 // HID usages used by the game
 #define K_A 4
 #define K_D 7
+#define K_B 5
 #define K_C 6
+#define K_K 14
+#define K_R 21
+#define K_Z 29
+#define K_BKSP 42
+#define K_TAB 43
+#define K_BSLASH 49
+#define K_APOS 52
+#define K_SLASH 56
+#define K_CAPS 57
 #define K_E 8
 #define K_F 9
 #define K_P 19
@@ -52,7 +62,6 @@ static const char *TAG = "asciiroids";
 #define K_LEFT 80
 #define K_DOWN 81
 #define K_UP 82
-#define K_RSHIFT 229
 
 // ---------- text grid and depth buffer
 static int cols, rows, cell_w, cell_h;
@@ -208,8 +217,48 @@ static Part parts[MAXPART];
 static float stars[NSTAR][3];
 static uint8_t star_b[NSTAR];
 
-typedef enum { ST_TITLE, ST_PLAY, ST_PAUSE, ST_DEAD } state_t;
+typedef enum { ST_TITLE, ST_PLAY, ST_PAUSE, ST_DEAD, ST_KEYS } state_t;
 static state_t state = ST_TITLE;
+static state_t keys_from = ST_TITLE;   // the screen the keys list was opened from
+static state_t eff_state(void) { return state == ST_KEYS ? keys_from : state; }
+
+// ---------- keys
+// Every action has up to three keys and all of them work. The keys list changes one slot at a time, the others stay.
+enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_ROLL_L, A_ROLL_R, A_THR_UP, A_THR_DN, A_THR_ZERO, A_BOOST, A_FIRE, A_AUTO, A_PAUSE, A_CROSS, A_COUNT };
+#define NSLOT 3
+static const char *const ACT_NAME[A_COUNT] = {"Pitch up", "Pitch down", "Turn left", "Turn right", "Roll left", "Roll right", "Throttle up", "Throttle down", "Throttle zero", "Boost", "Fire", "Auto fire", "Pause", "Crosshair"};
+static const uint16_t DEF_KEYS[A_COUNT][NSLOT] = {
+    {K_UP, 0, 0}, {K_DOWN, 0, 0}, {K_LEFT, 0, 0}, {K_RIGHT, 0, 0},
+    {K_A, K_SLASH, 0}, {K_D, K_CAPS, 0},
+    {K_W, K_BSLASH, K_TAB}, {K_S, K_APOS, A11_HID_LEFT_SHIFT}, {K_Z, K_BKSP, 0},
+    {K_B, 0, 0}, {K_SPACE, K_ENTER, 0}, {K_F, 0, 0}, {K_P, 0, 0}, {K_C, 0, 0}};
+static uint16_t bind[A_COUNT][NSLOT];
+static int kb_sel, kb_slot;
+static bool kb_wait;
+static char kb_msg[48];
+
+static bool act_down(int a) {
+    for (int s = 0; s < NSLOT; s++) if (bind[a][s] && a11_keys_down(bind[a][s])) return true;
+    return false;
+}
+static bool act_hit(int a, uint16_t code) {
+    for (int s = 0; s < NSLOT; s++) if (bind[a][s] && bind[a][s] == code) return true;
+    return false;
+}
+static void bind_set(int a, int s, uint16_t code) {
+    bind[a][s] = code;
+    char k[8];
+    snprintf(k, sizeof k, "k%02d%d", a, s);
+    settings_set(k, code);
+}
+static void binds_load(void) {
+    for (int a = 0; a < A_COUNT; a++) for (int s = 0; s < NSLOT; s++) {
+        char k[8];
+        snprintf(k, sizeof k, "k%02d%d", a, s);
+        int v = settings_get(k, DEF_KEYS[a][s]);
+        bind[a][s] = (v < 0 || v > 0xFF) ? DEF_KEYS[a][s] : (uint16_t)v;
+    }
+}
 static int score, hiscore, level, collected, rock_target;
 static bool autofire, boosting;
 static float flash, shake, gem_timer, play_time;
@@ -703,29 +752,58 @@ static void render_hud(void) {
     }
 }
 
+static void draw_keys_modal(void) {
+    uint16_t hud = COL(H_HUD, 3), gold = COL(H_GOLD, 3), cy = COL(H_GEM, 3);
+    const int w = 58, h = A_COUNT + 7;
+    int x0 = (cols - w) / 2, y0 = (rows - h) / 2;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    char blank[64];
+    memset(blank, ' ', w);
+    blank[w] = 0;
+    for (int j = 0; j < h; j++) put_line(x0, y0 + j, blank, hud);
+    put_line(x0 + 2, y0, "KEYS", gold);
+    put_line(x0 + 2, y0 + 1, "Action          Key 1        Key 2        Key 3", hud);
+    for (int i = 0; i < A_COUNT; i++) {
+        int y = y0 + 2 + i;
+        bool row = i == kb_sel;
+        put_line(x0, y, row ? ">" : " ", gold);
+        put_line(x0 + 2, y, ACT_NAME[i], row ? gold : hud);
+        for (int s = 0; s < NSLOT; s++) {
+            char t[24];
+            bool cur = row && s == kb_slot;
+            const char *nm = bind[i][s] ? a11_key_name(bind[i][s]) : "-";
+            if (cur && kb_wait) snprintf(t, sizeof t, "[press key]");
+            else if (cur) snprintf(t, sizeof t, "[%s]", nm);
+            else snprintf(t, sizeof t, " %s", nm);
+            put_line(x0 + 17 + s * 13, y, t, cur ? cy : hud);
+        }
+    }
+    put_line(x0 + 2, y0 + A_COUNT + 3, "Up Down pick   Left Right slot   Enter change", hud);
+    put_line(x0 + 2, y0 + A_COUNT + 4, "Backspace clear   R reset all   Esc back", hud);
+    if (kb_msg[0]) put_line(x0 + 2, y0 + A_COUNT + 5, kb_msg, gold);
+}
+
 static void render_overlay(void) {
     uint16_t hud = COL(H_HUD, 3), gold = COL(H_GOLD, 3), red = COL(H_RED, 3);
     int cx = cols / 2, top = rows / 2 - 7;
+    if (state == ST_KEYS) { draw_keys_modal(); return; }
     if (state == ST_TITLE) {
         put_text(cx - 12, top, "A S C I I R O I D S  III", gold);
         put_text(cx - 13, top + 1, "3D ASCII SPACE MINER", hud);
-        put_text(cx - 20, top + 3, "Arrows steer      A D roll", hud);
-        put_text(cx - 20, top + 4, "W S throttle      Shift boost", hud);
-        put_text(cx - 20, top + 5, "Space fire        F auto fire", hud);
-        put_text(cx - 20, top + 6, "P pause           Esc to Mode 1", hud);
-        put_text(cx - 20, top + 7, "C crosshair       Bright key, Ctrl dims", hud);
-        put_text(cx - 20, top + 8, "Shoot rocks, fly into the crystals", hud);
+        put_text(cx - 17, top + 3, "Shoot rocks, fly into the crystals", hud);
+        put_text(cx - 15, top + 4, "Bright key, Ctrl dims   Esc exits", hud);
         char b[40];
         snprintf(b, sizeof b, "BEST %06d", hiscore);
         put_text(cx - 5, top + 10, b, gold);
-        put_text(cx - 8, top + 12, "ENTER to launch", gold);
+        put_text(cx - 13, top + 12, "ENTER launch    K keys", gold);
         put_text(cx - (int)strlen(start_why) / 2, top + 14, start_why, COL(H_STAR, 3));
         if (start_why2[0]) put_text(cx - (int)strlen(start_why2) / 2, top + 15, start_why2, COL(H_STAR, 3));
         if (start_why3[0]) put_text(cx - (int)strlen(start_why3) / 2, top + 16, start_why3, COL(H_STAR, 3));
         if (start_why4[0]) put_text(cx - (int)strlen(start_why4) / 2, top + 17, start_why4, COL(H_STAR, 3));
     } else if (state == ST_PAUSE) {
         put_text(cx - 3, rows / 2, "PAUSED", gold);
-        put_text(cx - 9, rows / 2 + 1, "P or ENTER resumes", hud);
+        put_text(cx - 13, rows / 2 + 1, "P or ENTER resumes   K keys", hud);
     } else if (state == ST_DEAD) {
         char b[40];
         put_text(cx - 6, top + 2, "HULL BREACH", red);
@@ -733,7 +811,7 @@ static void render_overlay(void) {
         put_text(cx - 6, top + 4, b, gold);
         snprintf(b, sizeof b, "BEST  %06d", hiscore);
         put_text(cx - 6, top + 5, b, hud);
-        put_text(cx - 9, top + 7, "ENTER to fly again", gold);
+        put_text(cx - 12, top + 7, "ENTER fly again    K keys", gold);
     }
 }
 
@@ -758,7 +836,7 @@ static void render(void) {
     dir_cam(LIGHT_W, LC);
     norm3(LC);
     render_world();
-    if (state != ST_TITLE) render_hud();
+    if (eff_state() != ST_TITLE) render_hud();
     render_overlay();
     loop_stage = 4;
     present();
@@ -911,18 +989,44 @@ static void start_play(void) {
     state = ST_PLAY;
 }
 
+static void keys_key(uint16_t c) {
+    kb_msg[0] = 0;
+    if (kb_wait) {
+        if (c == A11_HID_ESCAPE) { kb_wait = false; return; }
+        if (c > 0xFF || c == A11_HID_LEFT_GUI || !strcmp(a11_key_name(c), "?")) { snprintf(kb_msg, sizeof kb_msg, "That key cannot be used"); return; }
+        for (int a = 0; a < A_COUNT; a++) for (int sl = 0; sl < NSLOT; sl++) {
+            if ((a != kb_sel || sl != kb_slot) && bind[a][sl] == c) { bind_set(a, sl, 0); snprintf(kb_msg, sizeof kb_msg, "%s moved from %s", a11_key_name(c), ACT_NAME[a]); }
+        }
+        bind_set(kb_sel, kb_slot, c);
+        kb_wait = false;
+        return;
+    }
+    if (c == A11_HID_ESCAPE) { state = keys_from; return; }
+    if (c == K_UP) kb_sel = (kb_sel + A_COUNT - 1) % A_COUNT;
+    else if (c == K_DOWN) kb_sel = (kb_sel + 1) % A_COUNT;
+    else if (c == K_LEFT) kb_slot = (kb_slot + NSLOT - 1) % NSLOT;
+    else if (c == K_RIGHT) kb_slot = (kb_slot + 1) % NSLOT;
+    else if (c == K_ENTER) kb_wait = true;
+    else if (c == K_BKSP) bind_set(kb_sel, kb_slot, 0);
+    else if (c == K_R) { for (int a = 0; a < A_COUNT; a++) for (int sl = 0; sl < NSLOT; sl++) bind_set(a, sl, DEF_KEYS[a][sl]); snprintf(kb_msg, sizeof kb_msg, "All keys back to the defaults"); }
+}
+
 static void handle_key(a11_event_t ev) {
     if (!ev.down) return;
     if (ev.code == A11_KEY_OFF) { do_power_off(); return; }
     if (ev.code == A11_KEY_BACKLIGHT) { apply_brightness(a11_keys_down(A11_HID_LEFT_CTRL) ? bright_idx - 1 : bright_idx + 1); return; }
+    if (state == ST_KEYS) { keys_key(ev.code); return; }
     if (ev.code == A11_HID_ESCAPE && !a11_keys_down(A11_HID_LEFT_GUI)) {
         if (!app_switch("mode1")) launcher_guard_go_loader();
         return;
     }
-    if (ev.code == K_C) { xh_mode = (xh_mode + 1) % 3; settings_set("ast_xh", xh_mode); return; }
-    if (ev.code == K_ENTER) { if (state == ST_PAUSE) state = ST_PLAY; else if (state != ST_PLAY) start_play(); return; }
-    if (ev.code == K_P) { if (state == ST_PLAY) state = ST_PAUSE; else if (state == ST_PAUSE) state = ST_PLAY; return; }
-    if (ev.code == K_F && state == ST_PLAY) { autofire = !autofire; say(autofire ? "AUTO FIRE ON" : "AUTO FIRE OFF"); }
+    if (ev.code == K_K && state != ST_PLAY) { keys_from = state; kb_wait = false; kb_msg[0] = 0; state = ST_KEYS; return; }
+    if (act_hit(A_CROSS, ev.code)) { xh_mode = (xh_mode + 1) % 3; settings_set("ast_xh", xh_mode); return; }
+    if (ev.code == K_ENTER && state != ST_PLAY) { if (state == ST_PAUSE) state = ST_PLAY; else start_play(); return; }
+    if (act_hit(A_PAUSE, ev.code)) { if (state == ST_PLAY) state = ST_PAUSE; else if (state == ST_PAUSE) state = ST_PLAY; return; }
+    if (state != ST_PLAY) return;
+    if (act_hit(A_AUTO, ev.code)) { autofire = !autofire; say(autofire ? "AUTO FIRE ON" : "AUTO FIRE OFF"); }
+    else if (act_hit(A_THR_ZERO, ev.code)) { ship.throttle = 0; say("THROTTLE ZERO"); }
 }
 
 static void init_palette(void) {
@@ -968,6 +1072,7 @@ void app_main(void) {
     for (int i = 0; i < NMESH_SMALL; i++) build_rock(&rock_small[i], 1);
     build_gem(&gem_mesh);
     hiscore = settings_get("ast_hi", 0);
+    binds_load();
     xh_mode = settings_get("ast_xh", 0);
     if (xh_mode < 0 || xh_mode > 2) xh_mode = 0;
     game_reset();
@@ -989,26 +1094,27 @@ void app_main(void) {
         while (xQueueReceive(q, &ev, 0) == pdTRUE) handle_key(ev);
         while (xQueueReceive(tq, &te, 0) == pdTRUE) { }
         loop_stage = 2;
-        if (state == ST_TITLE) {
+        state_t run = eff_state();
+        if (run == ST_TITLE) {
             ship.throttle = 0.25f; ship.inv = 1.0f;
             rotate_ship(0.15f * dt, 0, 0);
             update_world(dt, false);
-        } else if (state == ST_PLAY) {
+        } else if (run == ST_PLAY) {
             play_time += dt;
-            float tx = (a11_keys_down(K_RIGHT) ? 1.0f : 0) - (a11_keys_down(K_LEFT) ? 1.0f : 0);
-            float ty = (a11_keys_down(K_UP) ? 1.0f : 0) - (a11_keys_down(K_DOWN) ? 1.0f : 0);
-            float tr = (a11_keys_down(K_A) ? 1.0f : 0) - (a11_keys_down(K_D) ? 1.0f : 0);
+            float tx = (act_down(A_RIGHT) ? 1.0f : 0) - (act_down(A_LEFT) ? 1.0f : 0);
+            float ty = (act_down(A_UP) ? 1.0f : 0) - (act_down(A_DOWN) ? 1.0f : 0);
+            float tr = (act_down(A_ROLL_L) ? 1.0f : 0) - (act_down(A_ROLL_R) ? 1.0f : 0);
             float ease = 1.0f - expf(-9.0f * dt);
             ship.sx += (tx - ship.sx) * ease; ship.sy += (ty - ship.sy) * ease; ship.roll_s += (tr - ship.roll_s) * ease;
             rotate_ship(ship.sx * 1.5f * dt, ship.sy * 1.3f * dt, ship.roll_s * 1.8f * dt);
-            if (a11_keys_down(K_W)) ship.throttle += 0.5f * dt;
-            if (a11_keys_down(K_S)) ship.throttle -= 0.5f * dt;
+            if (act_down(A_THR_UP)) ship.throttle += 0.5f * dt;
+            if (act_down(A_THR_DN)) ship.throttle -= 0.5f * dt;
             if (ship.throttle < 0) ship.throttle = 0;
             if (ship.throttle > 1) ship.throttle = 1;
-            boosting = a11_keys_down(A11_HID_LEFT_SHIFT) || a11_keys_down(K_RSHIFT);
-            if (a11_keys_down(K_SPACE) || autofire) fire();
+            boosting = act_down(A_BOOST);
+            if (act_down(A_FIRE) || autofire) fire();
             update_world(dt, true);
-        } else if (state == ST_DEAD) {
+        } else if (run == ST_DEAD) {
             update_world(dt, false);
         }
         loop_stage = 3;
