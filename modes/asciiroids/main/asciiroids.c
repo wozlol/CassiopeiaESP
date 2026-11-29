@@ -11,6 +11,8 @@
 #include "esp_attr.h"
 #include "esp_freertos_hooks.h"
 #include "esp_heap_caps.h"
+#include "soc/soc.h"
+#include "soc/spi_reg.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -37,6 +39,7 @@ static const char *TAG = "asciiroids";
 // HID usages used by the game
 #define K_A 4
 #define K_D 7
+#define K_C 6
 #define K_E 8
 #define K_F 9
 #define K_P 19
@@ -212,14 +215,15 @@ static bool autofire, boosting;
 static float flash, shake, gem_timer, play_time;
 static char msg[40];
 static char start_why[40];   // why the cyberdeck last started, shown on the title screen
-static char start_why2[64], start_why3[64];  // after a crash, which parts had stopped running, see the crash recorder below
+static char start_why2[64], start_why3[64], start_why4[64];
+static int xh_mode;   // crosshair: 0 full, 1 plus only, 2 none, saved  // after a crash, which parts had stopped running, see the crash recorder below
 
 // ---------- crash recorder
 // A small task writes, every 250 ms, how long ago each part last made progress into memory that survives a watchdog restart.
 // After a crash the title screen shows it: the game loop, the screen task and the idle task of each core.
 static volatile uint32_t loop_count, idle_count[2];
 static volatile uint8_t loop_stage;   // 1 keys, 2 update, 3 render, 4 draw to screen, 5 waiting
-static RTC_NOINIT_ATTR struct { uint32_t magic; uint16_t loop_ms, disp_ms, idle0_ms, idle1_ms; uint8_t stage, state, dstage; uint16_t speed, derrs, heap_k, heapmin_k; int16_t derr; } rec;
+static RTC_NOINIT_ATTR struct { uint32_t magic; uint16_t loop_ms, disp_ms, idle0_ms, idle1_ms; uint8_t stage, state, dstage; uint16_t speed, derrs, heap_k, heapmin_k; int16_t derr; uint32_t spi_cmd, spi_raw, spi_ena, spi_st; } rec;
 #define REC_MAGIC 0x41534349u
 static bool idle_hook0(void) { idle_count[0]++; return true; }
 static bool idle_hook1(void) { idle_count[1]++; return true; }
@@ -247,6 +251,7 @@ static void monitor_task(void *arg) {
         rec.dstage = ds; rec.derrs = (uint16_t)(de > 65000 ? 65000 : de); rec.derr = (int16_t)dl;
         rec.heap_k = (uint16_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
         rec.heapmin_k = (uint16_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024);
+        rec.spi_cmd = REG_READ(SPI_CMD_REG(2)); rec.spi_raw = REG_READ(SPI_DMA_INT_RAW_REG(2)); rec.spi_ena = REG_READ(SPI_DMA_INT_ENA_REG(2)); rec.spi_st = REG_READ(SPI_DMA_INT_ST_REG(2));
         rec.magic = REC_MAGIC;
     }
 }
@@ -597,9 +602,13 @@ static void render_hud(void) {
     uint16_t hud = COL(H_HUD, 3), gold = COL(H_GOLD, 3), red = COL(H_RED, 3), cy = COL(H_GEM, 3);
     // crosshair
     int cx = cols / 2, cr = rows / 2;
-    put_text(cx - 2, cr, "-+-", hud);
-    put_text(cx, cr - 2, "|", hud);
-    put_text(cx, cr + 2, "|", hud);
+    if (xh_mode == 0) {
+        put_text(cx - 3, cr, "-", hud);
+        put_text(cx + 1, cr, "-", hud);
+        put_text(cx - 1, cr - 2, "|", hud);
+        put_text(cx - 1, cr + 2, "|", hud);
+    }
+    if (xh_mode <= 1) put_text(cx - 1, cr, "+", hud);
     // lock brackets on the rock nearest the crosshair
     int best = -1;
     float bd = 0.012f, bc[3] = {0, 0, 0};
@@ -704,6 +713,7 @@ static void render_overlay(void) {
         put_text(cx - 20, top + 4, "W S throttle      Shift boost", hud);
         put_text(cx - 20, top + 5, "Space fire        F auto fire", hud);
         put_text(cx - 20, top + 6, "P pause           Esc to Mode 1", hud);
+        put_text(cx - 20, top + 7, "C crosshair       Bright key, Ctrl dims", hud);
         put_text(cx - 20, top + 8, "Shoot rocks, fly into the crystals", hud);
         char b[40];
         snprintf(b, sizeof b, "BEST %06d", hiscore);
@@ -712,6 +722,7 @@ static void render_overlay(void) {
         put_text(cx - (int)strlen(start_why) / 2, top + 14, start_why, COL(H_STAR, 3));
         if (start_why2[0]) put_text(cx - (int)strlen(start_why2) / 2, top + 15, start_why2, COL(H_STAR, 3));
         if (start_why3[0]) put_text(cx - (int)strlen(start_why3) / 2, top + 16, start_why3, COL(H_STAR, 3));
+        if (start_why4[0]) put_text(cx - (int)strlen(start_why4) / 2, top + 17, start_why4, COL(H_STAR, 3));
     } else if (state == ST_PAUSE) {
         put_text(cx - 3, rows / 2, "PAUSED", gold);
         put_text(cx - 9, rows / 2 + 1, "P or ENTER resumes", hud);
@@ -908,6 +919,7 @@ static void handle_key(a11_event_t ev) {
         if (!app_switch("mode1")) launcher_guard_go_loader();
         return;
     }
+    if (ev.code == K_C) { xh_mode = (xh_mode + 1) % 3; settings_set("ast_xh", xh_mode); return; }
     if (ev.code == K_ENTER) { if (state == ST_PAUSE) state = ST_PLAY; else if (state != ST_PLAY) start_play(); return; }
     if (ev.code == K_P) { if (state == ST_PLAY) state = ST_PAUSE; else if (state == ST_PAUSE) state = ST_PLAY; return; }
     if (ev.code == K_F && state == ST_PLAY) { autofire = !autofire; say(autofire ? "AUTO FIRE ON" : "AUTO FIRE OFF"); }
@@ -927,7 +939,8 @@ void app_main(void) {
     if (crashed && rec.magic == REC_MAGIC) {
         snprintf(start_why2, sizeof start_why2, "Stalled: loop %.1f screen %.1f idle %.1f/%.1f s stage %d", rec.loop_ms / 1000.0f, rec.disp_ms / 1000.0f, rec.idle0_ms / 1000.0f, rec.idle1_ms / 1000.0f, rec.stage);
         snprintf(start_why3, sizeof start_why3, "Screen step %d, refused %u (%d), heap %uK min %uK", rec.dstage, rec.derrs, rec.derr, rec.heap_k, rec.heapmin_k);
-        ESP_LOGW(TAG, "before the crash: %s | %s | state %d, speed %d", start_why2, start_why3, rec.state, rec.speed);
+        snprintf(start_why4, sizeof start_why4, "SPI cmd %08x raw %04x ena %04x st %04x", (unsigned)rec.spi_cmd, (unsigned)rec.spi_raw & 0xFFFF, (unsigned)rec.spi_ena & 0xFFFF, (unsigned)rec.spi_st & 0xFFFF);
+        ESP_LOGW(TAG, "before the crash: %s | %s | %s | state %d, speed %d", start_why2, start_why3, start_why4, rec.state, rec.speed);
     }
     rec.magic = 0;
     launcher_guard_start();
@@ -955,6 +968,8 @@ void app_main(void) {
     for (int i = 0; i < NMESH_SMALL; i++) build_rock(&rock_small[i], 1);
     build_gem(&gem_mesh);
     hiscore = settings_get("ast_hi", 0);
+    xh_mode = settings_get("ast_xh", 0);
+    if (xh_mode < 0 || xh_mode > 2) xh_mode = 0;
     game_reset();
     QueueHandle_t q = xQueueCreate(32, sizeof(a11_event_t));
     a11_keys_start(q);
