@@ -329,7 +329,7 @@ static char lvl_text[48];
 static float lvl_t;
 static bool lvl_pending;
 static float row_flash[BROWS];
-static int pending_bomb_x, pending_bomb_y;
+static int pending_bomb_x, pending_bomb_y, bomb_r;
 static uint8_t word_buf[12][9];
 static int word_n;
 static float over_t;
@@ -396,6 +396,7 @@ static Wx wx[NWX];
 static int wx_kind, wx_max;             // 0 none, 1 flakes, 2 drops, 3 leaves
 static float wx_timer, wx_on_t, wx_off_t;
 static bool wx_on;
+static int quality;                     // 0 everything, 1 to 3 the background gives way so the play keeps its speed
 // cloth colors for the frames, from the season
 static uint8_t cloth_base[3], cloth_a[3], cloth_b[3];
 static int fab_panel, fab_ribbon;
@@ -764,7 +765,8 @@ static const uint8_t HUES[NHUE][3] = {
 static inline bool hue_dark_text(int h) { return (HUES[h][0] * 30 + HUES[h][1] * 59 + HUES[h][2] * 11) / 100 > 138; }
 
 static void sim_effects(float dt) {
-    for (int i = 0; i < nfly; i++) {
+    int nf = quality == 0 ? nfly : quality == 1 ? (nfly > 1 ? 1 : nfly) : 0;
+    for (int i = 0; i < nf; i++) {
         float mood = fly_excite;
         flies[i].ang += (vnoise(flies[i].x * 0.01f + i * 7.3f + flies[i].ph, 5) * 2.2f) * dt * (1 + mood);
         float sp = flies[i].spd * (1 + mood * 0.8f);
@@ -788,7 +790,8 @@ static void sim_effects(float dt) {
     if (fly_excite > 0) fly_excite = fmaxf(0, fly_excite - dt * 0.28f);
     for (int y = 0; y < BROWS; y++) if (row_flash[y] > 0) row_flash[y] = fmaxf(0, row_flash[y] - dt * 2.4f);
     // weather comes in short spells with long quiet between
-    if (wx_kind) {
+    if (quality > 0) for (int i = 0; i < NWX; i++) wx[i].life = 0;   // no weather while the background is giving way
+    if (wx_kind && quality == 0) {
         if (wx_on) { wx_on_t -= dt; if (wx_on_t <= 0) { wx_on = false; wx_off_t = frange(30, 110); } }
         else { wx_off_t -= dt; if (wx_off_t <= 0) { wx_on = true; wx_on_t = frange(15, 45); } }
         wx_timer -= dt;
@@ -811,14 +814,15 @@ static void sim_effects(float dt) {
         w->y += w->vy * dt; w->x += w->vx * dt;
         if (wx_kind != 2) w->x += sinf(w->age * 1.3f + w->ph) * 14 * dt;
     }
-    // the sky, slowly: a full day takes about forty minutes
-    hours += dt * (24.0f / 2400.0f);
+    // the sky, slowly: a full day takes about twenty five minutes, and a new land does not reset it
+    hours += dt * (24.0f / 1500.0f);
     if (hours >= 24) hours -= 24;
     moon_u += dt / 900.0f;
     if (moon_u > 1.12f) moon_u = -0.25f;
     shoot_wait -= dt;
+    if (quality > 0) shoot_t = 0;
     if (shoot_t > 0) { shoot_t -= dt; shoot_x += shoot_vx * dt; shoot_y += shoot_vy * dt; }
-    else if (shoot_wait <= 0 && sk_stars > 0.5f) {
+    else if (shoot_wait <= 0 && sk_stars > 0.5f && quality == 0) {
         shoot_x = frange(60, SW - 60); shoot_y = frange(10, 70); float a = frange(0.35f, 0.85f);
         shoot_vx = cosf(a) * 260 * (irange(0, 1) ? 1 : -1); shoot_vy = sinf(a) * 150; shoot_t = 0.9f; shoot_wait = frange(20, 55);
     }
@@ -827,8 +831,8 @@ static void sim_effects(float dt) {
     if (scene_state == 1) {   // a new level: the light goes down, the landscape is made new in the dark, the light comes back
         scene_fade -= dt / 1.8f;
         if (scene_fade <= 0.04f) {
-            scene_fade = 0.04f; gen_scene(rnd32()); new_day_time(); flies_reset(); scene_state = 2;
-            if (lvl_pending) { snprintf(lvl_text, sizeof lvl_text, "LEVEL %d  %s", level, scene_name); lvl_t = 4.0f; lvl_pending = false; }
+            scene_fade = 0.04f; gen_scene(rnd32()); flies_reset(); scene_state = 2;
+            if (lvl_pending) { snprintf(lvl_text, sizeof lvl_text, "LEVEL %d  %s", level, scene_name); lvl_t = 5.0f; lvl_pending = false; }
         }
     } else if (scene_state == 2) {
         scene_fade += dt / 2.6f;

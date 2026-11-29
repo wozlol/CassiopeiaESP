@@ -274,8 +274,9 @@ static void draw_bg_band(float t) {
 }
 
 // ---------- things that move over the scenery, drawn fresh each frame
+static int flies_shown(void) { return quality == 0 ? nfly : quality == 1 ? (nfly > 1 ? 1 : nfly) : 0; }
 static void draw_flies(void) {
-    for (int i = 0; i < nfly; i++) {
+    for (int i = 0; i < flies_shown(); i++) {
         float s = sinf(flies[i].ph);
         float b = s > 0 ? s * s * s : 0;
         b = clampf(b + fly_excite * 0.45f * (0.5f + 0.5f * sinf(flies[i].ph * 2.3f)), 0, 1);
@@ -545,7 +546,7 @@ static void draw_hud_band(void) {
         int cx = (bx0 + bx1) / 2, by = by0 + 28 - (int)((1 - f) * 14), bh = bf->h;
         shade_rect(cx - text_w(bf, banner) / 2 - 8, by - 4, text_w(bf, banner) + 16, bh + 38, rgb(2, 4, 12), a * 18 / 32);
         draw_text_center_sh(bf, cx, by, banner, rgb(255, 236, 170), a);
-        draw_text_center_sh(F_M, cx, by + bh + 4, pts, rgb(255, 214, 120), a * 26 / 32);
+        if (banner_pts >= 0) draw_text_center_sh(F_M, cx, by + bh + 4, pts, rgb(255, 214, 120), a * 26 / 32);
     }
 }
 
@@ -629,7 +630,8 @@ static uint32_t last_hud_sig;
 static int last_state = -1, last_menu_sig;
 static uint16_t *sendbuf;
 static int last_panels[8] = {-1};
-static float last_fade = 1.0f;
+static float last_fade = 1.0f, qfade = 1.0f;   // the fade moves in sixteenth steps so a screen is not sent for every tiny change
+static int last_quality, bg_tick;
 static void emit_rect(int x, int y, int w, int h, uint16_t *buf);
 
 static void spans_clear(void) {
@@ -666,8 +668,8 @@ static void compose_span(int b, int x0, int x1, float t, uint16_t *out) {   // o
     band_y0 = b * BH; band_y1 = band_y0 + BH;
     clip_x0 = x0; clip_x1 = x1;
     for (int y = band_y0; y < band_y1; y++) memcpy(&PIX(x0, y), &bg_cache[y * SW + x0], (size_t)(x1 - x0) * 2);
-    if (scene_fade < 0.999f) {   // the light goes down and comes back when a level changes
-        int a = (int)(scene_fade * 32);
+    if (qfade < 0.999f) {   // the light goes down and comes back when a new land begins
+        int a = (int)(qfade * 32);
         for (int y = band_y0; y < band_y1; y++) for (int x = x0; x < x1; x++) PIX(x, y) = blend565(0, PIX(x, y), a);
     }
     draw_all(t);
@@ -696,7 +698,7 @@ static bool bg_refresh_band(int b, float t, int *cx0, int *cx1) {   // true when
 }
 
 static void part_rects(void) {
-    for (int i = 0; i < nfly; i++) mark_rect((int)flies[i].x - 8, (int)flies[i].y - 8, (int)flies[i].x + 9, (int)flies[i].y + 9);
+    for (int i = 0; i < flies_shown(); i++) mark_rect((int)flies[i].x - 8, (int)flies[i].y - 8, (int)flies[i].x + 9, (int)flies[i].y + 9);
     for (int i = 0; i < NPART; i++) if (parts[i].life > 0) { int m = parts[i].kind ? 8 : 3; mark_rect((int)parts[i].x - m, (int)parts[i].y - m, (int)parts[i].x + m + 1, (int)parts[i].y + m + 1); }
     for (int i = 0; i < 4; i++) if (rings[i].life > 0) { int r = (int)rings[i].r + 3; mark_rect((int)rings[i].x - r, (int)rings[i].y - r, (int)rings[i].x + r, (int)rings[i].y + r); }
     for (int i = 0; i < NWX; i++) if (wx[i].life > 0) mark_rect((int)wx[i].x - 3, (int)wx[i].y - 8, (int)wx[i].x + 6, (int)wx[i].y + 4);
@@ -747,13 +749,21 @@ static void render_frame(float t_anim) {
     hud += lvl_t > 0 ? 7777u : 0u;
     for (int n = 0; n < 3; n++) hud = hud * 33u + nextq[n].shape * 5u + nextq[n].rot * 3u + nextq[n].hue + nextq[n].letters[0] * 7u + nextq[n].letters[1] * 11u + nextq[n].letters[2] * 13u + nextq[n].bomb;
     int msig = state == ST_MENU ? menu_sel * 1000 + S.bw_next * 10 + word_idx + 100000 * (menu_from + 1) : 0;
-    bool full = force_full || r_overflow || state != last_state || msig != last_menu_sig || bg_all_dirty || scene_state != 0 || scene_fade != last_fade;
-    last_fade = scene_fade;
+    qfade = scene_fade >= 0.999f ? 1.0f : floorf(scene_fade * 16.0f) / 16.0f;
+    bool full = force_full || r_overflow || state != last_state || msig != last_menu_sig || bg_all_dirty || qfade != last_fade || quality != last_quality;
+    last_fade = qfade; last_quality = quality;
     if (state == ST_OVER && over_t < 6) full = true;   // the end screen fades in and its prompt breathes
     // the scenery, a couple of bands per frame
     int cx0, cx1;
     if (bg_all_dirty || force_full) { for (int b = 0; b < NBANDS; b++) bg_refresh_band(b, t, &cx0, &cx1); bg_all_dirty = false; full = true; }
-    else { if (bg_refresh_band(bg_next_band, t, &cx0, &cx1)) add_span(cx0, bg_next_band * BH, cx1, bg_next_band * BH + BH); bg_next_band = (bg_next_band + 1) % NBANDS; }
+    else {   // one band now and then, less often as the play gets busier, so the scenery never takes time from the keys
+        static const int EVERY[4] = {1, 3, 10, 20};
+        if (++bg_tick >= EVERY[quality]) {
+            bg_tick = 0;
+            if (bg_refresh_band(bg_next_band, t, &cx0, &cx1)) add_span(cx0, bg_next_band * BH, cx1, bg_next_band * BH + BH);
+            bg_next_band = (bg_next_band + 1) % NBANDS;
+        }
+    }
     if (full) add_span(0, 0, SW, SH);
     for (int i = 0; i < nprev; i++) add_span(prev_r[i].x0, prev_r[i].y0, prev_r[i].x1, prev_r[i].y1);
     ncur = 0; r_overflow = false;

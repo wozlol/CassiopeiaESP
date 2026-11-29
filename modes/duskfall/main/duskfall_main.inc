@@ -88,6 +88,8 @@ void app_main(void) {
     float anim_t = 0;
     int frames = 0;
     uint32_t sent_us = 0;
+    float ema_ms = 20;
+    int64_t q_changed = 0;
     for (;;) {
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f;
@@ -102,6 +104,12 @@ void app_main(void) {
         frames++;
         int64_t end = esp_timer_get_time();
         sent_us += (uint32_t)(end - now);
+        // the background gives way when the drawing is slow, and always a little more as the levels rise
+        ema_ms = ema_ms * 0.9f + 0.1f * (float)(end - now) / 1000.0f;
+        int qmin = level < 6 ? 0 : level < 10 ? 1 : level < 14 ? 2 : 3;
+        if (quality < qmin) quality = qmin;
+        else if (ema_ms > 42.0f && quality < 3 && end - q_changed > 2000000) { quality++; q_changed = end; ESP_LOGI(TAG, "background eased to %d, frame %.0f ms", quality, ema_ms); }
+        else if (ema_ms < 24.0f && quality > qmin && end - q_changed > 8000000) { quality--; q_changed = end; }
         if (end - fps_t > 10000000) { ESP_LOGI(TAG, "fps %.1f, %lu ms a frame", frames * 1e6f / (end - fps_t), (unsigned long)(sent_us / (uint32_t)frames / 1000)); frames = 0; sent_us = 0; fps_t = end; }
         int64_t spent = end - now;
         vTaskDelay(spent < 28000 ? pdMS_TO_TICKS((28000 - spent) / 1000) + 1 : 1);   // about 30 frames a second, and the rules task always gets its turn
@@ -219,7 +227,8 @@ int main(int argc, char **argv) {
     int shot = 0, flashshots = 0, over_shot = 0;
     long bytes0 = host_bytes;
     for (int f = 0; f < total; f++) {
-        if (f == 900) { cleared_events += 6; level_up_check(); }
+        if (f == 900) { cleared_events += 8 * LEVELS_PER_LAND; level_up_check(); }
+        quality = (f / 250) % 4;   // the test walks through every quality so the partial sends are checked in each
         step_frame(true, true, argv[2], NULL);
         if (state == ST_OVER) { if (!over_shot) { step_frame(false, true, argv[2], "over"); over_shot = 1; } game_key(K_ENTER, true); game_key(K_ENTER, false); }
         if (phase == PH_FLASH && phase_t > 0.3f && phase_t < 0.4f && flashshots < 2) { char nm[32]; snprintf(nm, sizeof nm, "flash%d", flashshots++); save_ppm(argv[2], nm, host_panel); }

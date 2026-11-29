@@ -30,7 +30,7 @@ static bool is_line_shape(int shape, bool *horizontal) {
 static void make_piece(Piece *p) {
     memset(p, 0, sizeof *p);
     p->hue = (uint8_t)irange(0, NHUE - 1);
-    if (since_bomb > 9 && irange(0, 99) < 4) {   // rare bomb, a single block that blows up where it lands
+    if (since_bomb > 5 && irange(0, 99) < 9) {   // rare bomb, a single block that blows up where it lands
         p->shape = (uint8_t)by_size[1][0]; p->bomb = true; since_bomb = 0;
         return;
     }
@@ -151,22 +151,41 @@ static int scan_words(void) {
     return found;
 }
 
+// How much reward graphics a clear gets. It shrinks as the levels rise and when the picture is already giving way.
+static float fx_density(void) {
+    static const float QF[4] = {1.0f, 0.6f, 0.35f, 0.15f};
+    float d = 1.0f - 0.07f * (float)(level - 1);
+    return (d < 0.3f ? 0.3f : d) * QF[quality];
+}
+#define EVENTS_PER_LEVEL 8
+#define LEVELS_PER_LAND 4
+// The game speeds up every few clears. A new land with the dark and the new light comes only every fourth level, so it stays special.
 static void level_up_check(void) {
-    int nl = 1 + cleared_events / 6;
+    int nl = 1 + cleared_events / EVENTS_PER_LEVEL;
     if (nl > level && scene_state == 0) {
         level = nl;
-        scene_state = 1;
-        lvl_pending = true;
+        lvl_t = 3.0f;   // the place name in the left panel glows for a moment
+        if ((level - 1) % LEVELS_PER_LAND == 0) {
+            scene_state = 1;
+            lvl_pending = true;
+            snprintf(banner, sizeof banner, "NEW LAND");
+            banner_pts = -1; banner_t = banner_life = 2.6f;
+            fly_excite = 1.0f;
+        }
     }
 }
 
 static void start_clear(bool bomb) {
     memset(mark, 0, sizeof mark);
     int lines = 0, nmark = 0;
-    if (bomb) {
-        for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+    if (bomb) {   // a bomb is small, medium or big, and its edge is ragged, so no two blasts are alike
+        int r = irange(0, 99);
+        bomb_r = r < 35 ? 2 : r < 75 ? 3 : 4;
+        for (int dy = -bomb_r - 1; dy <= bomb_r + 1; dy++) for (int dx = -bomb_r - 1; dx <= bomb_r + 1; dx++) {
             int x = pending_bomb_x + dx, y = pending_bomb_y + dy;
-            if (dx * dx + dy * dy > 5 || x < 0 || x >= bw || y < 0 || y >= BROWS || !board[y][x].ch) continue;
+            if (x < 0 || x >= bw || y < 0 || y >= BROWS || !board[y][x].ch) continue;
+            float lim = bomb_r + 0.3f + frange(-0.8f, 0.6f);
+            if ((float)(dx * dx + dy * dy) > lim * lim) continue;
             mark[y][x] = true;
         }
     }
@@ -199,6 +218,7 @@ static void start_clear(bool bomb) {
     score += pts;
     banner_pts = pts;
     if (word_n) { banner_t = banner_life = 2.2f; }
+    else if (bomb && bomb_r >= 4) { snprintf(banner, sizeof banner, "BIG BOOM"); banner_t = banner_life = 1.6f; }
     else if (lines > 1 || chain > 0 || bomb) {   // no word, say what happened
         static const char *LN[] = {"", "", "DOUBLE", "TRIPLE", "QUAD", "FIVE", "SIX"};
         snprintf(banner, sizeof banner, "%s", bomb ? "BOOM" : lines > 1 ? LN[lines > 6 ? 6 : lines] : "CHAIN");
@@ -209,10 +229,11 @@ static void start_clear(bool bomb) {
     level_up_check();
     if (bomb) {
         float cx = (float)(bx0 + pending_bomb_x * CELL + CELL / 2), cy = (float)(by0 + pending_bomb_y * CELL + CELL / 2);
-        for (int i = 0; i < 4; i++) if (rings[i].life <= 0) { rings[i] = (typeof(rings[0])){cx, cy, 6, 190, 0, 0.7f}; break; }
-        for (int i = 0; i < 26; i++) { float a = frange(0, 6.28f), v = frange(30, 150); part_add(cx, cy, cosf(a) * v, sinf(a) * v - 20, frange(0.5f, 1.1f), 0, 255, irange(150, 230), irange(60, 120)); }
+        for (int i = 0; i < 4; i++) if (rings[i].life <= 0) { rings[i] = (typeof(rings[0])){cx, cy, 6, (bomb_r + 0.8f) * CELL / 0.7f, 0, 0.7f}; break; }
+        int np = (int)((14 + bomb_r * 8) * (fx_density() + 0.15f));
+        for (int i = 0; i < np; i++) { float a = frange(0, 6.28f), v = frange(30, 70 + bomb_r * 25); part_add(cx, cy, cosf(a) * v, sinf(a) * v - 20, frange(0.5f, 1.1f), 0, 255, irange(150, 230), irange(60, 120)); }
     }
-    fly_excite = 1.0f;
+    fly_excite = quality == 0 ? 1.0f : 0.0f;
     phase = PH_FLASH; phase_t = 0;
 }
 
@@ -234,13 +255,15 @@ static void lock_piece(void) {
 }
 
 static void finish_flash(void) {
+    float dens = fx_density();
     for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) {
         if (!mark[y][x]) continue;
         const uint8_t *c = HUES[board[y][x].hue];
         float cx = (float)(bx0 + x * CELL + CELL / 2), cy = (float)(by0 + y * CELL + CELL / 2);
-        for (int k = 0; k < 3; k++) part_add(cx + frange(-6, 6), cy + frange(-6, 6), frange(-60, 60), frange(-90, -10), frange(0.5f, 1.0f), 0, c[0], c[1], c[2]);
-        part_add(cx, cy, frange(-8, 8), frange(-26, -8), frange(2.5f, 4.5f), 1, 255, 235, 150);   // each block lets go of a firefly
-        if (irange(0, 2) == 0) part_add(cx, cy, frange(-8, 8), frange(-20, -6), frange(2.5f, 4.5f), 1, c[0], c[1], c[2]);
+        int sparks = (int)(3 * dens + frand());
+        for (int k = 0; k < sparks; k++) part_add(cx + frange(-6, 6), cy + frange(-6, 6), frange(-60, 60), frange(-90, -10), frange(0.5f, 1.0f), 0, c[0], c[1], c[2]);
+        if (frand() < dens) part_add(cx, cy, frange(-8, 8), frange(-26, -8), frange(2.5f, 4.5f), 1, 255, 235, 150);   // a block lets go of a firefly
+        if (frand() < dens * 0.33f) part_add(cx, cy, frange(-8, 8), frange(-20, -6), frange(2.5f, 4.5f), 1, c[0], c[1], c[2]);
         board[y][x].ch = 0;
     }
     bool moving = false;
