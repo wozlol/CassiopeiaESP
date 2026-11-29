@@ -1,4 +1,4 @@
-// Asteroids, a 3D first person space game drawn in text characters for the cyberdeck.
+// Asciiroids, a 3D first person space game drawn in text characters for the cyberdeck.
 // Fly, shoot rocks into smaller rocks, and collect the crystals they drop.
 // The 3D view is rendered into the same text cell grid the terminal uses, with a depth buffer, so rocks hide each other correctly.
 #include <math.h>
@@ -18,7 +18,7 @@
 #include "settings.h"
 #include "touch.h"
 
-static const char *TAG = "asteroids";
+static const char *TAG = "asciiroids";
 
 #define NEAR 0.4f
 #define PI_F 3.14159265f
@@ -656,7 +656,7 @@ static void render_overlay(void) {
     uint16_t hud = COL(H_HUD, 3), gold = COL(H_GOLD, 3), red = COL(H_RED, 3);
     int cx = cols / 2, top = rows / 2 - 7;
     if (state == ST_TITLE) {
-        put_text(cx - 9, top, "A S T E R O I D S", gold);
+        put_text(cx - 10, top, "A S C I I R O I D S", gold);
         put_text(cx - 13, top + 1, "3D ASCII SPACE MINER", hud);
         put_text(cx - 20, top + 3, "Arrows steer      A D roll", hud);
         put_text(cx - 20, top + 4, "W S throttle      Shift boost", hud);

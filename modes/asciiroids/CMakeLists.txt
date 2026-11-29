@@ -5,4 +5,4 @@ set(SDKCONFIG_DEFAULTS "../sdkconfig.common")
 file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/../../version.txt PROJECT_VER LIMIT_COUNT 1)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../../version.txt)   # a new number is picked up by the next build
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(asteroids)
+project(asciiroids)
