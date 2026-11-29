@@ -32,7 +32,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const version = "0.6"
+const version = "0.7"
 
 var hostPub ssh.PublicKey
 var devStore *Store
@@ -420,6 +420,21 @@ func run(ch ssh.Channel, args []string, pr *ptyReq, ptmx **os.File, mu *sync.Mut
 			return 1
 		}
 		logf("%s ended session %s", dev, args[1])
+		return 0
+	case "rename": // rename OLD NEW
+		if len(args) < 3 || !nameRe.MatchString(args[1]) || !nameRe.MatchString(args[2]) {
+			say("bad session name")
+			return 2
+		}
+		if exec.Command(tm, "has-session", "-t", args[2]+":").Run() == nil {
+			say("a session with that name already exists")
+			return 1
+		}
+		if exec.Command(tm, "rename-session", "-t", args[1]+":", args[2]).Run() != nil {
+			say("no such session")
+			return 1
+		}
+		logf("%s renamed session %s to %s", dev, args[1], args[2])
 		return 0
 	case "attach":
 		if len(args) < 2 || !nameRe.MatchString(args[1]) || pr == nil {

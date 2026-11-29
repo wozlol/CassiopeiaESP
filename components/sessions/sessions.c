@@ -179,6 +179,7 @@ void sess_begin(sess_kind_t k, const char *arg) {
         snprintf(user, sizeof user, "a11");
         if (k == SESS_ATTACH) { snprintf(cmd, sizeof cmd, "attach %s", arg); snprintf(attached, sizeof attached, "%s", arg); }
         else if (k == SESS_KILL) snprintf(cmd, sizeof cmd, "kill %s", arg);
+        else if (k == SESS_RENAME) snprintf(cmd, sizeof cmd, "rename %s", arg);
         else if (k == SESS_CAPTURE) snprintf(cmd, sizeof cmd, "capture %s 2000", arg);
         else if (k == SESS_SYNC) snprintf(cmd, sizeof cmd, "sync");
         else if (k == SESS_DROPLIST) snprintf(cmd, sizeof cmd, "drop list");

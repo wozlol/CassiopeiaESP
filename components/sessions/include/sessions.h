@@ -13,7 +13,7 @@ typedef enum {
     SESS_ERROR,
 } sess_state_t;
 
-typedef enum { SESS_ATTACH, SESS_LIST, SESS_PAIR, SESS_KILL, SESS_CAPTURE, SESS_DROPLIST, SESS_DROPGET, SESS_SYNC } sess_kind_t;
+typedef enum { SESS_ATTACH, SESS_LIST, SESS_PAIR, SESS_KILL, SESS_RENAME, SESS_CAPTURE, SESS_DROPLIST, SESS_DROPGET, SESS_SYNC } sess_kind_t;
 
 typedef struct {
     char name[41];
@@ -26,7 +26,7 @@ void sess_init(void);
 void sess_set_away_provider(const char *(*fn)(void));
 bool sess_via_away(void);   // the last connection went through the away address
 // Starts connecting to the saved computer. SESS_ATTACH: arg is the session name and output goes to the terminal.
-// SESS_LIST: lists sessions. SESS_KILL: ends the session named in arg, on the computer. SESS_PAIR: asks the computer to allow this device, arg is not used. Host and port come from
+// SESS_LIST: lists sessions. SESS_KILL: ends the session named in arg, on the computer. SESS_RENAME: arg is the old name, a space, then the new name. SESS_PAIR: asks the computer to allow this device, arg is not used. Host and port come from
 // sess_set_target().
 void sess_begin(sess_kind_t kind, const char *arg);
 void sess_set_target(const char *host, uint16_t port, const char *pinned_fp);   // pinned_fp may be ""

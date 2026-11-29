@@ -50,8 +50,8 @@
 
 typedef enum { UI_OFF, UI_MENU, UI_CLIP, UI_CLIP_NEW, UI_GRAB, UI_STATUS, UI_WIFI, UI_INPUT, UI_PC, UI_FIND, UI_SESS, UI_BUSY, UI_MSG, UI_CONFIRM, UI_SEC, UI_SEC_CAPTURE, UI_LOCK, UI_CLIP_EDIT, UI_BATT, UI_HIST, UI_DROP, UI_THEMED, UI_THEME_LOAD, UI_TS, UI_SYNC, UI_WEB } ui_state_t;
 enum { M_SESS, M_CLIP, M_LIBRARY, M_FILES, M_SHARE, M_WIFI, M_PC, M_THEME, M_THEMED, M_TS, M_FONT, M_BRIGHT, M_BG, M_CAPSKEY, M_WEB, M_BATT, M_SEC, M_STATUS, M_LOADER, M_COUNT };
-typedef enum { IN_WIFI_NAME, IN_WIFI_PASS, IN_PC_HOST, IN_SESS_NAME, IN_PIN_NEW, IN_PIN_CONFIRM, IN_PC_AWAY, IN_THEME_NAME, IN_TS_KEY } input_kind_t;
-typedef enum { BUSY_WIFI, BUSY_FIND, BUSY_LIST, BUSY_PAIR, BUSY_ATTACH, BUSY_KILL, BUSY_HIST, BUSY_DROPLIST, BUSY_DROPGET, BUSY_SYNC } busy_t;
+typedef enum { IN_WIFI_NAME, IN_WIFI_PASS, IN_PC_HOST, IN_SESS_NAME, IN_SESS_RENAME, IN_PIN_NEW, IN_PIN_CONFIRM, IN_PC_AWAY, IN_THEME_NAME, IN_TS_KEY } input_kind_t;
+typedef enum { BUSY_WIFI, BUSY_FIND, BUSY_LIST, BUSY_PAIR, BUSY_ATTACH, BUSY_KILL, BUSY_RENAME, BUSY_HIST, BUSY_DROPLIST, BUSY_DROPGET, BUSY_SYNC } busy_t;
 
 static const char *TAG = "ui";
 static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
@@ -80,7 +80,7 @@ static sess_info_t sl[16];
 static id_computer_t pc;
 static int pc_slot, pc_sel;   // which of the four computers is active, and which is highlighted on the Computer screen
 static const char *ls_key(void) { static char k[16]; if (pc_slot == 0) return "last_sess"; snprintf(k, sizeof k, "last_sess%d", pc_slot); return k; }
-static char last_session[41], prev_session[41], kill_target[41];
+static char last_session[41], prev_session[41], kill_target[41], rename_old[41], rename_new[41];
 static bool alt, flat_bg, sel_active, restore_done;
 static int sel_ar, sel_ac, sel_hr, sel_hc, reconnects;
 static int64_t retry_at, boot_at;
@@ -572,7 +572,7 @@ static void sess_item(int k, char *b, size_t cap) {
 static void draw_sess(void) {
     ov_clear();
     char b[140];
-    const char *hint = " Enter open   h history   k close   r refresh   Tab next computer   Esc back";
+    const char *hint = " Enter open   h history   n rename   k close   r refresh   Tab next computer   Esc back";
     snprintf(b, sizeof b, "Sessions on %s", pc.name);
     int r0 = header(b), end = orows - foot_h(hint);
     draw_list(r0, end, nsl + 1, sess_sel, sess_item);
@@ -1196,6 +1196,14 @@ static void busy_tick(void) {
         else if (st == SESS_ERROR && sess_auth_failed()) { auto_pair(); }
         else if (st == SESS_ERROR) { msg_show(UI_SESS, "%s", sess_error()); sess_end(); }
         else return;
+    } else if (busy_kind == BUSY_RENAME) {
+        if (st == SESS_DONE) {
+            if (strcmp(rename_old, last_session) == 0) { snprintf(last_session, sizeof last_session, "%s", rename_new); settings_set_str(ls_key(), last_session); }
+            if (strcmp(rename_old, prev_session) == 0) snprintf(prev_session, sizeof prev_session, "%s", rename_new);
+            sess_end(); list_enter(); return;
+        }
+        else if (st == SESS_ERROR) { msg_show(UI_SESS, "%s", sess_error()); sess_end(); }
+        else return;
     } else if (busy_kind == BUSY_KILL) {
         if (st == SESS_DONE) { sess_end(); list_enter(); return; }
         else if (st == SESS_ERROR) { msg_show(UI_SESS, "%s", sess_error()); sess_end(); }
@@ -1311,6 +1319,21 @@ static void input_done(void) {
         case IN_SESS_NAME:
             attach_to(input);
             break;
+        case IN_SESS_RENAME: {
+            bool ok = input_len >= 1 && input_len <= 40;
+            for (int i = 0; i < input_len; i++) { char ch = input[i]; if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '-')) ok = false; }
+            if (!ok) { msg_show(UI_SESS, "A session name is letters, numbers, dot, dash and underscore, 1 to 40 characters"); break; }
+            if (strcmp(input, rename_old) == 0) { state = UI_SESS; break; }
+            snprintf(rename_new, sizeof rename_new, "%.40s", input);
+            char arg[90];
+            snprintf(arg, sizeof arg, "%s %s", rename_old, rename_new);
+            sess_end();
+            sess_set_target(pc.host, pc.port, pc.fp);
+            sess_begin(SESS_RENAME, arg);
+            if (sess_state() == SESS_ERROR) msg_show(UI_SESS, "%s", sess_error());
+            else { busy_kind = BUSY_RENAME; snprintf(busy_msg, sizeof busy_msg, "Renaming %s ...", rename_old); state = UI_BUSY; }
+            break;
+        }
         case IN_PIN_NEW: {
             bool digits = input_len >= 3;
             for (int i = 0; i < input_len; i++) if (input[i] < '0' || input[i] > '9') digits = false;
@@ -1447,6 +1470,7 @@ static void key_sess(uint16_t code) {
             input_start(IN_SESS_NAME, "Name for the new session, letters and numbers", pick, false, UI_SESS);
         }
     }
+    else if (c == 'n' && sess_sel < nsl) { snprintf(rename_old, sizeof rename_old, "%s", sl[sess_sel].name); input_start(IN_SESS_RENAME, "New name for the session, letters and numbers", rename_old, false, UI_SESS); return; }
     else if (c == 'k' && sess_sel < nsl) { snprintf(kill_target, sizeof kill_target, "%s", sl[sess_sel].name); state = UI_CONFIRM; }
     else if (c == 'h' && sess_sel < nsl) { hist_start(sl[sess_sel].name, false); return; }
     else if (c == 'r') { sess_enter(); }
