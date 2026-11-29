@@ -104,6 +104,7 @@ static uint16_t resolve_bg(const terminal_cell_t *c) { return (c->bg_color == SE
 static void draw_region(int r, int c0, int c1, const terminal_cell_t *row_cells, int cursor_col, int cursor_mode) {
     bool sel_row = sel_on && r * cols + cols > sel_lo && r * cols <= sel_hi;
     uint16_t *buf = linebuf[cur_buf];
+    if (!buf) return;   // the row buffers could not be made for this font, nothing is drawn instead of crashing
     dbg_stage = 4;
     xSemaphoreTake(tx_tokens, portMAX_DELAY);   // wait until this buffer is free, send() takes a token again
     xSemaphoreGive(tx_tokens);
@@ -255,6 +256,7 @@ static void alloc_linebufs(void) {
         free(linebuf[i]);
         linebuf[i] = heap_caps_malloc((size_t)W * ch * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     }
+    if (!linebuf[0] || !linebuf[1]) ESP_LOGE(TAG, "screen row buffers failed, font height %d, largest free DMA block %u", ch, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
 }
 
 static void wait_idle(void) {
@@ -268,6 +270,7 @@ void display_clear(void) {
     xSemaphoreTake(lock, portMAX_DELAY);   // the render task also uses these buffers, a theme change while it draws used to crash
     wait_idle();
     uint16_t *buf = linebuf[0];
+    if (!buf) { xSemaphoreGive(lock); return; }
     uint16_t bgs = sw(theme.bg);
     for (int i = 0; i < W * ch; i++) buf[i] = bgs;
     for (int y = 0; y < H; y += ch) {
