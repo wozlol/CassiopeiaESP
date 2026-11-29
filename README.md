@@ -102,7 +102,7 @@ Tap GUI to open the menu. Up and Down move, Left and Right change a value, Enter
 |---|---|
 | Sessions | Lists the tmux sessions on the computer in use, opens one, starts a new one, ends one. |
 | Clipboard | 40 saved clips. Enter pastes. E edits, N adds, C grabs a line from the screen. |
-| Wi-Fi | Join a network. |
+| Wi-Fi | Join a network. The last eight networks you joined with a password are remembered, sealed with the PIN key, and marked saved in the list. Enter joins one with nothing to type, f forgets the highlighted one. It never switches network by itself. |
 | Computer | Up to four computers. Enter switches, A adds or pairs again, E sets the away address, F forgets. |
 | Theme, Theme editor | Nine built-in themes and eight of your own. The editor sets text, background and cursor color, saves, loads, copies, deletes. |
 | Tailscale | Switch it on, join with a one-time key, show the login link as a QR code, choose whether the away address is used. See the Tailscale section. |

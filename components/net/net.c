@@ -16,6 +16,7 @@
 #include "esp_task_wdt.h"
 #include "nvs.h"
 #include "keystore.h"
+#include "net_known.h"
 #include "nvs_flash.h"
 
 static const char *TAG = "net";
@@ -120,6 +121,102 @@ bool net_ap_start(const char *prefix, char *ssid_out, size_t ns, char *pass_out,
 void net_ap_stop(void) { if (ap_on) { esp_wifi_set_mode(WIFI_MODE_STA); ap_on = false; } }
 int net_ap_clients(void) { wifi_sta_list_t l; return ap_on && esp_wifi_ap_get_sta_list(&l) == ESP_OK ? l.num : 0; }
 
+
+// ---------- remembered networks ----------
+// Kept in their own NVS space, because net_forget wipes the "net" space and that must not take the whole list with it.
+static bool kn_load(kn_list_t *l) {
+    memset(l, 0, sizeof *l);
+    nvs_handle_t h;
+    if (!keystore_unlocked() || nvs_open("netkn", NVS_READONLY, &h) != ESP_OK) return false;
+    bool ok = false;
+    size_t n = 0;
+    if (nvs_get_blob(h, "list", NULL, &n) == ESP_OK && n > 40 && n - 40 <= KN_PACKED_MAX) {
+        uint8_t *sealed = malloc(n), *plain = malloc(KN_PACKED_MAX);
+        size_t pn = 0;
+        if (sealed && plain && nvs_get_blob(h, "list", sealed, &n) == ESP_OK && keystore_open(sealed, n, plain, &pn)) ok = kn_unpack(plain, pn, l);
+        if (plain) { memset(plain, 0, KN_PACKED_MAX); free(plain); }
+        free(sealed);
+    }
+    nvs_close(h);
+    return ok;
+}
+
+static bool kn_save(const kn_list_t *l) {
+    uint8_t *plain = malloc(KN_PACKED_MAX), *sealed = malloc(KN_PACKED_MAX + 40);
+    bool ok = false;
+    if (plain && sealed) {
+        size_t pn = kn_pack(l, plain), sn = keystore_seal(plain, pn, sealed);   // nothing is kept while the keystore is locked
+        nvs_handle_t h;
+        if (sn && nvs_open("netkn", NVS_READWRITE, &h) == ESP_OK) {
+            ok = nvs_set_blob(h, "list", sealed, sn) == ESP_OK && nvs_commit(h) == ESP_OK;
+            nvs_close(h);
+        }
+    }
+    if (plain) { memset(plain, 0, KN_PACKED_MAX); free(plain); }
+    free(sealed);
+    return ok;
+}
+
+static char pend_ssid[33], pend_pass[65];
+static volatile bool pend;
+
+bool net_known_password(const char *s, char *pass, size_t np) {
+    kn_list_t *l = malloc(sizeof *l);
+    bool ok = false;
+    if (l && kn_load(l)) {
+        int at = kn_find(l, s);
+        if (at >= 0 && strlen(l->e[at].pass) < np) { snprintf(pass, np, "%s", l->e[at].pass); ok = true; }
+    }
+    if (l) { memset(l, 0, sizeof *l); free(l); }
+    return ok;
+}
+
+void net_known_forget(const char *s) {
+    kn_list_t *l = malloc(sizeof *l);
+    if (l && kn_load(l) && kn_remove(l, s)) kn_save(l);
+    if (l) { memset(l, 0, sizeof *l); free(l); }
+}
+
+// The join that has just worked is remembered. Runs on the caller's task, not in the Wi-Fi event, because sealing and writing flash take a moment.
+void net_known_tick(void) {
+    if (!pend) return;
+    if (state == NET_FAILED || state == NET_IDLE) { pend = false; memset(pend_pass, 0, sizeof pend_pass); return; }
+    if (state != NET_CONNECTED || strcmp(pend_ssid, ssid_now) != 0) return;
+    pend = false;
+    kn_list_t *l = malloc(sizeof *l);
+    if (l) {
+        kn_load(l);
+        kn_add(l, pend_ssid, pend_pass);
+        kn_save(l);
+        memset(l, 0, sizeof *l);
+        free(l);
+    }
+    memset(pend_pass, 0, sizeof pend_pass);
+}
+
+// Marks the scanned networks that are remembered and adds the remembered ones that were not heard, last. When the list is full they take the place of the weakest others.
+static void kn_merge(net_ap_t *out, int *count, int max) {
+    for (int i = 0; i < *count; i++) { out[i].known = false; out[i].seen = true; }
+    kn_list_t *l = malloc(sizeof *l);
+    if (l && kn_load(l)) {
+        for (int i = 0; i < *count; i++) out[i].known = kn_find(l, out[i].ssid) >= 0;
+        for (int k = 0; k < l->n; k++) {
+            bool heard = false;
+            for (int j = 0; j < *count; j++) if (strcmp(out[j].ssid, l->e[k].ssid) == 0) heard = true;
+            if (heard) continue;
+            int at = *count < max ? (*count)++ : -1;
+            for (int j = *count - 1; at < 0 && j >= 0; j--) if (!out[j].known) at = j;
+            if (at < 0) continue;
+            memset(&out[at], 0, sizeof out[at]);
+            snprintf(out[at].ssid, sizeof out[at].ssid, "%s", l->e[k].ssid);
+            out[at].rssi = -127;
+            out[at].known = true;
+            out[at].seen = false;
+        }
+    }
+    if (l) { memset(l, 0, sizeof *l); free(l); }
+}
+
 // Starts the radio stack. The saved network is joined by net_unlock after the PIN, its password is sealed.
 void net_init(void) { start_stack(); }
 
@@ -180,6 +277,7 @@ int net_scan(net_ap_t *out, int max) {
         out[j + 1] = t;
     }
     ESP_LOGI(TAG, "scan found %d networks", count);
+    kn_merge(out, &count, max);
     if (resume) { wanted = true; retries = 0; state = NET_CONNECTING; esp_wifi_connect(); }
     return count;
 }
@@ -191,6 +289,8 @@ void net_connect(const char *s, const char *pass, bool save) {
     state = NET_CONNECTING;
     reason[0] = 0;
     snprintf(ssid_now, sizeof ssid_now, "%s", s);
+    if (pass[0]) { snprintf(pend_ssid, sizeof pend_ssid, "%s", s); snprintf(pend_pass, sizeof pend_pass, "%s", pass); pend = true; }   // remembered once it connects
+    else { pend = false; memset(pend_pass, 0, sizeof pend_pass); }
     wifi_config_t wc = {0};
     snprintf((char *)wc.sta.ssid, sizeof wc.sta.ssid, "%s", s);
     snprintf((char *)wc.sta.password, sizeof wc.sta.password, "%s", pass);

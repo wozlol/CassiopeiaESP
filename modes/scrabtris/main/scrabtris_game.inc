@@ -1,4 +1,4 @@
-// The rules of Duskfall and what the keys do. Included by duskfall.c. Everything here runs in the rules task.
+// The rules of Scrabtris and what the keys do. Included by scrabtris.c. Everything here runs in the rules task.
 
 static void platform_exit(void);
 static void game_over(void);

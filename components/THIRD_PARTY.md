@@ -5,4 +5,4 @@
 vterm.c: two default color lines changed to the theme sentinels (CassiopeiaESP).
 tsm/src/color.c: ANSI palette replaced with the VS Code dark colors for legibility (CassiopeiaESP).
 
-- ENABLE word list (public domain), modes/duskfall/data/enable1.txt, packed by tools/gen_words.py into words.bin for the Duskfall game
+- ENABLE word list (public domain), modes/scrabtris/data/enable1.txt, packed by tools/gen_words.py into words.bin for the Scrabtris game

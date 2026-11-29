@@ -1,4 +1,4 @@
-// Duskfall, a slow falling-block game for the cyberdeck. Pieces are 1 to 6 blocks, every block carries a letter,
+// Scrabtris, a slow falling-block game for the cyberdeck. Pieces are 1 to 6 blocks, every block carries a letter,
 // words from the Scrabble style word list clear like lines do, and the whole game sits in a landscape that is made
 // new each level: a climate, a season, a moon in a different phase, a sky that slowly turns through dawn, day, dusk and night.
 // The rules run in their own task at 100 times a second so keys answer at once. The picture is drawn as pixels, and only the
@@ -25,7 +25,7 @@
 #include "freertos/task.h"
 #include "launcher_guard.h"
 #include "settings.h"
-static const char *TAG = "duskfall";
+static const char *TAG = "scrabtris";
 extern const uint8_t words_start[] asm("_binary_words_bin_start");
 static SemaphoreHandle_t gmx;
 #define LOCK() xSemaphoreTake(gmx, portMAX_DELAY)
@@ -879,6 +879,6 @@ typedef struct {
 } Snap;
 static Snap S;
 
-#include "duskfall_game.inc"
-#include "duskfall_draw.inc"
-#include "duskfall_main.inc"
+#include "scrabtris_game.inc"
+#include "scrabtris_draw.inc"
+#include "scrabtris_main.inc"

@@ -1,4 +1,4 @@
-// Drawing for Duskfall. Included by duskfall.c.
+// Drawing for Scrabtris. Included by scrabtris.c.
 // The scenery is drawn into a cache a little at a time. Each frame only the parts that changed are drawn again from the cache and sent.
 // The picture reads the copy of the game in S, never the live game.
 
@@ -590,10 +590,10 @@ static void draw_title_band(float t) {
     int cx = SW / 2;
     fabric_rect(cx - 160, 14, cx + 160, 258, fab_panel, 31, 24, true);
     shade_rect(cx - 150, 24, 300, 224, rgb(2, 4, 12), 15);
-    const char *title = "DUSKFALL";
+    const char *title = "SCRABTRIS";
     for (int i = 0; title[i]; i++) {
         float b = 0.85f + 0.15f * sinf(t * 0.9f + i * 0.7f);
-        draw_glyph(F_L, title[i], cx - 8 * 20 / 2 + i * 20 + 2, 38, rgb((int)(255 * b), (int)(226 * b), (int)(168 * b)), 32);
+        draw_glyph(F_L, title[i], cx - (int)strlen(title) * 20 / 2 + i * 20 + 2, 38, rgb((int)(255 * b), (int)(226 * b), (int)(168 * b)), 32);
     }
     draw_text_center_sh(F_S, cx, 78, "letters fall at dusk", rgb(196, 206, 232), 28);
     list_draw(cx, 98, 6, 24, NOPT + 1, menu_sel, false);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Packs a word list (one lowercase word per line) into words.bin for the Duskfall game.
+"""Packs a word list (one lowercase word per line) into words.bin for the Scrabtris game.
 Format: six little endian uint32 counts for word lengths 3 to 8, then for each length its words sorted,
 each word 5 bytes big endian, 5 bits per letter (a=1 to z=26), first letter in the highest bits."""
 import struct, sys

@@ -594,13 +594,13 @@ static void ap_item(int i, char *out, size_t cap) {   // a phone's default name 
         else nm[o++] = *p;
     }
     nm[o] = 0;
-    snprintf(out, cap, " %.32s%s", nm, aps[i].open ? "  (open)" : "");
+    snprintf(out, cap, " %.32s%s", nm, aps[i].known ? (aps[i].seen ? "  (saved)" : "  (saved, not in range)") : aps[i].open ? "  (open)" : "");
 }
 
 static void draw_wifi(void) {
     ov_clear();
     char b[140];
-    const char *hint = " Enter pick   o type the name   r look again   f forget   Esc back";
+    const char *hint = " Enter pick   o type the name   r look again   f forget this one   Esc back";
     int r0 = header("Wi-Fi"), end = orows - foot_h(hint);
     if (net_state() == NET_CONNECTED) snprintf(b, sizeof b, " Connected to %s", net_ssid());
     else if (net_has_saved() || net_state() != NET_IDLE) snprintf(b, sizeof b, " %s: %s%s", net_ssid(), net_state_text(), net_state() == NET_CONNECTING ? spinner() : "");
@@ -1417,6 +1417,7 @@ void ui_tick(void) {
                  (unsigned)a11_keys_io3_edges(), (unsigned)a11_keys_read_ok(), (unsigned)a11_keys_read_fail(), a11_keys_io3_level());
     }
     if (sel_clear_at && now > sel_clear_at && !cm_active) { sel_clear_at = 0; last_tap_text[0] = 0; sel_clear(); }
+    net_known_tick();   // remembers the Wi-Fi network that has just connected with a password
     status_led_fast_sampling(state == UI_BATT);
     if (state == UI_BATT) { static int64_t last_batt; if (now - last_batt > 500000) { last_batt = now; redraw(); } }
     // Sleep after a while without keys or touch, but only on battery unless the box is unticked.
@@ -1485,6 +1486,10 @@ static void input_done(void) {
     switch (in_kind) {
         case IN_WIFI_NAME:
             snprintf(wifi_target, sizeof wifi_target, "%.32s", input);
+            {   // typed name of a remembered network: join it, nothing more to type
+                char kp[65];
+                if (net_known_password(wifi_target, kp, sizeof kp)) { net_connect(wifi_target, kp, true); memset(kp, 0, sizeof kp); state = UI_WIFI; break; }
+            }
             input_start(IN_WIFI_PASS, "Password, empty if there is none", "", true, UI_WIFI);
             break;
         case IN_WIFI_PASS:
@@ -1569,11 +1574,22 @@ static void key_wifi(uint16_t code) {
     else if (code == HID_DOWN) wifi_sel = step(wifi_sel, 1, 0, nap ? nap - 1 : 0);
     else if (code == HID_ENTER && nap) {
         snprintf(wifi_target, sizeof wifi_target, "%s", aps[wifi_sel].ssid);
-        if (aps[wifi_sel].open) { net_connect(wifi_target, "", true); }
+        char kp[65];
+        if (aps[wifi_sel].known && net_known_password(wifi_target, kp, sizeof kp)) { net_connect(wifi_target, kp, true); memset(kp, 0, sizeof kp); }   // remembered, nothing to type
+        else if (aps[wifi_sel].open) { net_connect(wifi_target, "", true); }
         else { char pr[80]; snprintf(pr, sizeof pr, "Password for %.40s", wifi_target); input_start(IN_WIFI_PASS, pr, "", true, UI_WIFI); }
     }
     else if (c == 'r') wifi_scan();
     else if (c == 'o') input_start(IN_WIFI_NAME, "Network name", "", false, UI_WIFI);   // for one the scan does not list
+    else if (c == 'f' && nap) {   // forgets the highlighted network: its password is removed, and if it is the one joined at unlock that is cleared too
+        if (!aps[wifi_sel].known && strcmp(aps[wifi_sel].ssid, net_ssid()) != 0) { msg_show(UI_WIFI, "That network is not saved"); return; }
+        char nm[33];
+        snprintf(nm, sizeof nm, "%s", aps[wifi_sel].ssid);
+        net_known_forget(nm);
+        if (strcmp(nm, net_ssid()) == 0) net_forget();
+        if (aps[wifi_sel].seen) aps[wifi_sel].known = false;
+        else { for (int i = wifi_sel; i < nap - 1; i++) aps[i] = aps[i + 1]; nap--; if (wifi_sel >= nap) wifi_sel = nap ? nap - 1 : 0; }
+    }
     else if (c == 'f') net_forget();
     else if (code == HID_ESC) { after_wifi = false; state = UI_MENU; }
     redraw();

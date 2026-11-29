@@ -1,4 +1,4 @@
-// Start up and the two loops for the cyberdeck, and a test run for a computer. Included by duskfall.c.
+// Start up and the two loops for the cyberdeck, and a test run for a computer. Included by scrabtris.c.
 // The rules task runs 100 times a second and takes every key the moment it arrives. The main task draws, about 30 times a second.
 
 #ifndef HOST

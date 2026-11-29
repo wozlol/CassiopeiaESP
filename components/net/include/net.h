@@ -8,6 +8,8 @@ typedef struct {
     char ssid[33];
     int8_t rssi;
     bool open;   // no password needed
+    bool known;  // its password is remembered
+    bool seen;   // heard in this scan, false for a remembered network that is out of range
 } net_ap_t;
 
 typedef enum { NET_IDLE, NET_CONNECTING, NET_CONNECTED, NET_FAILED } net_state_t;
@@ -16,9 +18,15 @@ typedef enum { NET_IDLE, NET_CONNECTING, NET_CONNECTED, NET_FAILED } net_state_t
 void net_init(void);
 void net_unlock(void);   // after the PIN: joins the saved network, its password is encrypted
 // Scans and returns up to max networks, strongest first, one entry per name. Takes a few seconds.
+// Remembered networks that were not heard are added at the end, so the list always shows every one of them.
 int net_scan(net_ap_t *out, int max);
 // Connects to a network. With save set, the name and password are kept for the next boot.
 void net_connect(const char *ssid, const char *password, bool save);
+// The remembered networks, up to eight, newest first. Names and passwords are sealed with the PIN key and can only be read while it is unlocked.
+// A network is added when a join with a password succeeds, so a wrong password is never kept.
+bool net_known_password(const char *ssid, char *pass, size_t np);   // false when it is not remembered
+void net_known_forget(const char *ssid);
+void net_known_tick(void);   // call often, it remembers the network that has just connected
 void net_disconnect(void);   // stops trying and drops the link
 void net_forget(void);       // deletes the saved network
 net_state_t net_state(void);
