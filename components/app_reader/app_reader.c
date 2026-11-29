@@ -1039,6 +1039,7 @@ static void go_up(void) {
 }
 
 static void to_loader(void) {
+    display_busy_mark();   // first thing, so the press is answered at once
     esp_ota_set_boot_partition(esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL));
     esp_restart();
 }

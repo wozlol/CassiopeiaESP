@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "a11_keys.h"
+#include "status_led.h"
 #include "app_switch.h"
 #include "display.h"
 #include "esp_attr.h"
@@ -658,13 +659,14 @@ static void render_hud(void) {
     uint16_t hud = COL(H_HUD, 3), gold = COL(H_GOLD, 3), red = COL(H_RED, 3), cy = COL(H_GEM, 3);
     // crosshair
     int cx = cols / 2, cr = rows / 2;
-    if (xh_mode == 0) {
+    bool end_screen = eff_state() == ST_DEAD;   // no crosshair under the end screen text
+    if (xh_mode == 0 && !end_screen) {
         put_text(cx - 3, cr, "-", hud);
         put_text(cx + 1, cr, "-", hud);
         put_text(cx - 1, cr - 2, "|", hud);
         put_text(cx - 1, cr + 2, "|", hud);
     }
-    if (xh_mode <= 1) put_text(cx - 1, cr, "+", hud);
+    if (xh_mode <= 1 && !end_screen) put_text(cx - 1, cr, "+", hud);
     // lock brackets on the rock nearest the crosshair
     int best = -1;
     float bd = 0.012f, bc[3] = {0, 0, 0};
@@ -786,34 +788,36 @@ static void draw_keys_modal(void) {
     if (kb_msg[0]) put_line(x0 + 2, y0 + A_COUNT + 5, kb_msg, gold);
 }
 
+static void put_center(int cx, int r, const char *s, uint16_t col) { put_text(cx - (int)strlen(s) / 2, r, s, col); }
+
 static void render_overlay(void) {
     uint16_t hud = COL(H_HUD, 3), gold = COL(H_GOLD, 3), red = COL(H_RED, 3);
     int cx = cols / 2, top = rows / 2 - 7;
     if (state == ST_KEYS) { draw_keys_modal(); return; }
     if (state == ST_TITLE) {
-        put_text(cx - 12, top, "A S C I I R O I D S  III", gold);
-        put_text(cx - 13, top + 1, "3D ASCII SPACE MINER", hud);
-        put_text(cx - 17, top + 3, "Shoot rocks, fly into the crystals", hud);
-        put_text(cx - 15, top + 4, "Bright key, Ctrl dims   Esc exits", hud);
+        put_center(cx, top, "A S C I I R O I D S  III", gold);
+        put_center(cx, top + 1, "3D ASCII SPACE MINER", hud);
+        put_center(cx, top + 3, "Shoot rocks, fly into the crystals", hud);
+        put_center(cx, top + 4, "Bright key, Ctrl dims   Esc exits", hud);
         char b[40];
         snprintf(b, sizeof b, "BEST %06d", hiscore);
-        put_text(cx - 5, top + 10, b, gold);
-        put_text(cx - 13, top + 12, "ENTER launch    K keys", gold);
-        put_text(cx - (int)strlen(start_why) / 2, top + 14, start_why, COL(H_STAR, 3));
-        if (start_why2[0]) put_text(cx - (int)strlen(start_why2) / 2, top + 15, start_why2, COL(H_STAR, 3));
-        if (start_why3[0]) put_text(cx - (int)strlen(start_why3) / 2, top + 16, start_why3, COL(H_STAR, 3));
-        if (start_why4[0]) put_text(cx - (int)strlen(start_why4) / 2, top + 17, start_why4, COL(H_STAR, 3));
+        put_center(cx, top + 10, b, gold);
+        put_center(cx, top + 12, "ENTER launch    K keys", gold);
+        put_center(cx, top + 14, start_why, COL(H_STAR, 3));
+        if (start_why2[0]) put_center(cx, top + 15, start_why2, COL(H_STAR, 3));
+        if (start_why3[0]) put_center(cx, top + 16, start_why3, COL(H_STAR, 3));
+        if (start_why4[0]) put_center(cx, top + 17, start_why4, COL(H_STAR, 3));
     } else if (state == ST_PAUSE) {
-        put_text(cx - 3, rows / 2, "PAUSED", gold);
-        put_text(cx - 13, rows / 2 + 1, "P or ENTER resumes   K keys", hud);
+        put_center(cx, rows / 2, "PAUSED", gold);
+        put_center(cx, rows / 2 + 1, "P or ENTER resumes   K keys", hud);
     } else if (state == ST_DEAD) {
         char b[40];
-        put_text(cx - 6, top + 2, "HULL BREACH", red);
+        put_center(cx, top + 2, "HULL BREACH", red);
         snprintf(b, sizeof b, "SCORE %06d", score);
-        put_text(cx - 6, top + 4, b, gold);
+        put_center(cx, top + 4, b, gold);
         snprintf(b, sizeof b, "BEST  %06d", hiscore);
-        put_text(cx - 6, top + 5, b, hud);
-        put_text(cx - 12, top + 7, "ENTER fly again    K keys", gold);
+        put_center(cx, top + 5, b, hud);
+        put_center(cx, top + 7, "ENTER fly again    K keys", gold);
     }
 }
 
@@ -982,6 +986,7 @@ static void do_power_off(void) {
     display_sleep(true);
     if (!a11_keys_prepare_sleep()) { display_sleep(false); return; }
     touch_sleep();
+    status_led_override(false, 0, 0, 0);   // the back light goes dark first, it keeps its last color through sleep otherwise
     display_power_off();
     a11_keys_deep_sleep();
 }
@@ -1019,6 +1024,7 @@ static void handle_key(a11_event_t ev) {
     if (ev.code == A11_KEY_BACKLIGHT) { apply_brightness(a11_keys_down(A11_HID_LEFT_CTRL) ? bright_idx - 1 : bright_idx + 1); return; }
     if (state == ST_KEYS) { keys_key(ev.code); return; }
     if (ev.code == A11_HID_ESCAPE && !a11_keys_down(A11_HID_LEFT_GUI)) {
+        if (state != ST_TITLE) { state = ST_TITLE; return; }   // Esc goes back to the title screen, and from the title screen it exits
         if (!app_switch("mode1")) launcher_guard_go_loader();
         return;
     }

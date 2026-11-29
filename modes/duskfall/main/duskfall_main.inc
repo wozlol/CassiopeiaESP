@@ -3,6 +3,8 @@
 
 #ifndef HOST
 
+#include "status_led.h"
+
 static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
 static int bright_idx = 5;
 // Same as the other programs: the brightness key steps up, with Ctrl it steps down, and it goes round at both ends.
@@ -14,6 +16,7 @@ static void apply_brightness(int idx) {
 static void do_power_off(void) {
     display_sleep(true);
     if (!a11_keys_prepare_sleep()) { display_sleep(false); return; }
+    status_led_override(false, 0, 0, 0);   // the back light goes dark first, it keeps its last color through sleep otherwise
     display_power_off();
     a11_keys_deep_sleep();
 }
@@ -105,6 +108,7 @@ void app_main(void) {
         sent_us += (uint32_t)(end - now);
         // the background gives way when the drawing is slow, and always a little more as the levels rise
         ema_ms = ema_ms * 0.9f + 0.1f * (float)(end - now) / 1000.0f;
+        frame_ms_ema = ema_ms;
         int qmin = level < 6 ? 0 : level < 10 ? 1 : level < 14 ? 2 : 3;
         if (quality < qmin) quality = qmin;
         else if (ema_ms > 42.0f && quality < 3 && end - q_changed > 2000000) { quality++; q_changed = end; ESP_LOGI(TAG, "background eased to %d, frame %.0f ms", quality, ema_ms); }
@@ -222,7 +226,17 @@ int main(int argc, char **argv) {
     game_key(K_DOWN, true); game_key(K_DOWN, false); game_key(K_RIGHT, true); game_key(K_RIGHT, false);
     for (int i = 0; i < 3; i++) step_frame(false, true, argv[2], NULL);
     game_key(K_ESC, true); game_key(K_ESC, false);
-    { game_reset(); level = 1; for (int i = 0; i < 140; i++) step_frame(false, true, argv[2], NULL); long b0 = host_bytes; for (int i = 0; i < 60; i++) step_frame(false, true, argv[2], i == 30 ? "falling" : NULL); printf("a piece falling, nothing else: %.1f KB a frame\n", (host_bytes - b0) / 1024.0 / 60); }
+    { game_reset(false); level = 1; for (int i = 0; i < 140; i++) step_frame(false, true, argv[2], NULL); long b0 = host_bytes; for (int i = 0; i < 60; i++) step_frame(false, true, argv[2], i == 30 ? "falling" : NULL); printf("a piece falling, nothing else: %.1f KB a frame\n", (host_bytes - b0) / 1024.0 / 60); }
+    { // Esc menu, change the width, choose New game: it must restart clean with the new width and a new land
+      score = 777; held_left = false; game_key(K_ESC, true); game_key(K_ESC, false);
+      game_key(K_DOWN, true); game_key(K_DOWN, false); game_key(K_RIGHT, true); game_key(K_RIGHT, false);
+      int want = bw_next;
+      game_key(K_UP, true); game_key(K_UP, false); game_key(K_UP, true); game_key(K_UP, false); game_key(K_UP, true); game_key(K_UP, false);
+      game_key(K_ENTER, true); game_key(K_ENTER, false);
+      bool empty = true; for (int y = 0; y < BROWS; y++) for (int x = 0; x < MAXW; x++) if (board[y][x].ch) empty = false;
+      printf("new game from the menu: %s (state %d, width %d wanted %d, score %ld, board empty %d, new land %d)\n", state == ST_PLAY && bw == want && score == 0 && empty && scene_state == 1 ? "ok" : "BAD", state, bw, want, (long)score, empty, scene_state == 1);
+      for (int i = 0; i < 400; i++) step_frame(false, true, argv[2], NULL);
+      printf("after the dark: scene state %d, fade %.2f, land %s\n", scene_state, scene_fade, scene_name); }
     { int saved_min = min_blocks, saved_max = max_blocks, bad = 0, bombs = 0, spelled = 0, total_p = 4000;   // Min and Max blocks, bombs and spelled pieces
       min_blocks = 3; max_blocks = 4;
       for (int i = 0; i < total_p; i++) { Piece p; make_piece(&p); if (p.bomb) { bombs++; continue; } int sz = shapes[p.shape].n; if (sz < 3 || sz > 4) bad++; }
@@ -238,17 +252,17 @@ int main(int argc, char **argv) {
     int shot = 0, flashshots = 0, over_shot = 0;
     long bytes0 = host_bytes;
     for (int f = 0; f < total; f++) {
-        if (f == 900) { cleared_events += 8 * LEVELS_PER_LAND; level_up_check(); }
+        if (f == 900) { cleared_events += EVENTS_PER_LEVEL * 3; level_up_check(); }
         quality = (f / 250) % 4;   // the test walks through every quality so the partial sends are checked in each
         step_frame(true, true, argv[2], NULL);
-        if (state == ST_OVER) { if (!over_shot) { step_frame(false, true, argv[2], "over"); over_shot = 1; } game_key(K_ENTER, true); game_key(K_ENTER, false); }
+        if (state == ST_OVER) { if (!over_shot) { step_frame(false, true, argv[2], "over"); over_shot = 1; } game_key(K_ENTER, true); game_key(K_ENTER, false); }   // new game after game over also makes a new land
         if (phase == PH_FLASH && phase_t > 0.3f && phase_t < 0.4f && flashshots < 2) { char nm[32]; snprintf(nm, sizeof nm, "flash%d", flashshots++); save_ppm(argv[2], nm, host_panel); }
         if (f % 300 == 299) { char nm[32]; snprintf(nm, sizeof nm, "play%02d", shot++); save_ppm(argv[2], nm, host_panel); }
     }
     printf("steady play: %.1f KB a frame over %ld frames (%ld frames over 200 KB)\n", steady_bytes / 1024.0 / (steady_frames ? steady_frames : 1), steady_frames, wide_frames);
     printf("play: %d frames, %.1f KB sent a frame (a whole screen is 300 KB), mismatches %d, level %d score %ld lines %d words %d\n", total, (host_bytes - bytes0) / 1024.0 / total, mismatches, level, (long)score, lines_total, words_total);
     // a gallery of the climates and seasons
-    game_reset();
+    game_reset(false);
     static const float HRS[] = {0.5f, 5.3f, 7.5f, 12, 18.2f, 19.6f, 22, 3.8f, 17.5f, 20.5f};
     for (int g = 0; g < 10; g++) {
         dbg_biome = g; dbg_season = g % 4;

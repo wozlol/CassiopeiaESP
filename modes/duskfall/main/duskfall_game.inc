@@ -97,19 +97,30 @@ static void spawn_next(void) {
     if (!fits(&cur, cur.rot, cur.px, cur.py)) { game_over(); return; }
     if (irs_pending) { try_rotate(irs_pending); irs_pending = 0; }   // a turn pressed while the last piece was clearing
 }
-static void game_reset(void) {
+// Starts a game from nothing. A new game after the first one also gets a new land, with the quick dark and the light coming back.
+static void game_reset(bool new_land) {
     bw = bw_next;
     layout();
     memset(board, 0, sizeof board);
     memset(mark, 0, sizeof mark);
     memset(row_flash, 0, sizeof row_flash);
     level = 1; lines_total = words_total = cleared_events = 0; score = 0; chain = 0; since_bomb = 0;
-    banner_t = 0; irs_pending = 0; soft_block = held_down;
+    banner_t = 0; banner[0] = 0; irs_pending = 0; soft_block = held_down; over_t = 0;
+    fx_l = fx_r = fx_d = 0; slide_x = 0; rot_flash = 0; fx_l_bad = fx_r_bad = false;
+    move_dir = held_left && !held_right ? -1 : held_right && !held_left ? 1 : 0;   // from the keys really held, never left over from before
+    das_t = DAS_DELAY;
     queue_fill();
     state = ST_PLAY;
     spawn_next();
     snprintf(lvl_text, sizeof lvl_text, "LEVEL 1  %s", scene_name);
     lvl_t = 4.0f;
+    if (new_land && scene_state == 0) {
+        scene_state = 1;
+        lvl_pending = true;
+        snprintf(banner, sizeof banner, "NEW LAND");
+        banner_pts = -1; banner_t = banner_life = 2.6f;
+        fly_excite = 1.0f;
+    }
 }
 static void game_over(void) {
     state = ST_OVER; over_t = 0;
@@ -162,20 +173,12 @@ static float fx_density(void) {
     return (d < 0.3f ? 0.3f : d) * QF[quality];
 }
 #define EVENTS_PER_LEVEL 8
-#define LEVELS_PER_LAND 4
-// The game speeds up every few clears. A new land with the dark and the new light comes only every fourth level, so it stays special.
+// The game speeds up every few clears. The land stays the same until a new game.
 static void level_up_check(void) {
     int nl = 1 + cleared_events / EVENTS_PER_LEVEL;
-    if (nl > level && scene_state == 0) {
+    if (nl > level) {
         level = nl;
         lvl_t = 3.0f;   // the place name in the left panel glows for a moment
-        if ((level - 1) % LEVELS_PER_LAND == 0) {
-            scene_state = 1;
-            lvl_pending = true;
-            snprintf(banner, sizeof banner, "NEW LAND");
-            banner_pts = -1; banner_t = banner_life = 2.6f;
-            fly_excite = 1.0f;
-        }
     }
 }
 
@@ -320,7 +323,7 @@ static void game_key(int code, bool down) {
             if (code == K_UP) menu_sel = (menu_sel + NOPT) % (NOPT + 1);
             else if (code == K_DOWN) menu_sel = (menu_sel + 1) % (NOPT + 1);
             else if ((code == K_LEFT || code == K_RIGHT) && menu_sel < NOPT) opt_change(menu_sel, code == K_RIGHT ? 1 : -1);
-            else if (code == K_ENTER || code == K_SPACE) game_reset();
+            else if (code == K_ENTER || code == K_SPACE) game_reset(false);
             else if (code == K_ESC) platform_exit();
             break;
         case ST_PLAY:
@@ -344,7 +347,7 @@ static void game_key(int code, bool down) {
             else if (code == K_ESC) open_menu(ST_PAUSE);
             break;
         case ST_OVER:
-            if (code == K_ENTER || code == K_SPACE) game_reset();
+            if (code == K_ENTER || code == K_SPACE) game_reset(true);
             else if (code == K_ESC) open_menu(ST_OVER);
             break;
         case ST_MENU:   // Resume, the settings, New game, Mode 1
@@ -354,8 +357,8 @@ static void game_key(int code, bool down) {
             else if (code == K_RIGHT && menu_sel >= 1 && menu_sel <= NOPT) opt_change(menu_sel - 1, 1);
             else if (code == K_ESC || code == K_SPACE) state = menu_from;
             else if (code == K_ENTER) {
-                if (menu_sel == 0) state = menu_from;
-                else if (menu_sel == NOPT + 1) game_reset();
+                if (menu_sel == 0) state = menu_from == ST_OVER ? ST_OVER : ST_PLAY;   // Resume goes back to the game, not to a pause
+                else if (menu_sel == NOPT + 1) game_reset(true);
                 else if (menu_sel == NOPT + 2) platform_exit();
                 else opt_change(menu_sel - 1, 1);
             }

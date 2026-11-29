@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include "a11_keys.h"
+#include "status_led.h"
 #include "app_switch.h"
 #include "display.h"
 #include "esp_heap_caps.h"
@@ -90,6 +91,7 @@ void plat_power_off(void) {
     mm_flush();
     display_sleep(true);
     if (!a11_keys_prepare_sleep()) { display_sleep(false); return; }
+    status_led_override(false, 0, 0, 0);   // the back light goes dark first, it keeps its last color through sleep otherwise
     display_power_off();
     a11_keys_deep_sleep();
 }

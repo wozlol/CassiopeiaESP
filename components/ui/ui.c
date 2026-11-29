@@ -13,6 +13,7 @@
 #include "webadmin.h"
 #include "app_switch.h"
 #include "display.h"
+#include "app_icons.h"
 #include "esp_heap_caps.h"
 #include "esp_littlefs.h"
 #include "esp_log.h"
@@ -231,6 +232,7 @@ static void footer(const char *hint) {
 // A scrolling list. Each item wraps and may take several rows, a selected item is highlighted on every row.
 typedef void (*item_fn)(int i, char *out, size_t cap);
 
+static app_icon_t (*list_icon)(int idx);   // set by a list that shows an icon in front of each row, its text then starts ICON_COLS in
 static void draw_list(int r0, int end, int total, int sel, item_fn fn) {
     int avail = end - r0;
     if (avail < 1 || total < 1) return;
@@ -251,6 +253,7 @@ static void draw_list(int r0, int end, int total, int sel, item_fn fn) {
         fn(k, b, sizeof b);
         int r2 = ov_flow(r, 0, b, 0, end, true);
         if (k == sel) for (int i = r; i < r2; i++) ov_row_attr(i, ATTR_REVERSE);
+        if (list_icon) app_icon_put(ov, ocols, orows, r, 1, list_icon(k), k == sel ? ATTR_REVERSE : 0);
         r = r2;
     }
 }
@@ -326,6 +329,7 @@ static bool in_modal;   // the menu was opened from inside the file manager
 static void launch_app(int which);
 static void go_sleep(void);
 static void to_loader(void) {
+    display_busy_mark();   // first thing, so the press is answered at once
     esp_ota_set_boot_partition(esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL));
     esp_restart();
 }
@@ -333,7 +337,31 @@ static void to_loader(void) {
 // Screens
 
 static const char *const *menu_items_now;
-static void menu_item(int i, char *out, size_t cap) { snprintf(out, cap, " %s", menu_items_now[i]); }
+static void menu_item(int i, char *out, size_t cap) { snprintf(out, cap, "%*s%s", ICON_COLS, "", menu_items_now[i]); }
+static app_icon_t menu_icon(int i) {
+    switch (i) {
+        case M_SESS: return IC_SESSIONS;
+        case M_CLIP: return IC_CLIP;
+        case M_LIBRARY: return IC_PACK;
+        case M_FILES: return IC_FILES;
+        case M_SHARE: return IC_HEART;
+        case M_WIFI: return IC_WIFI;
+        case M_PC: return IC_COMPUTER;
+        case M_THEME: return IC_THEME;
+        case M_THEMED: return IC_THEMED;
+        case M_TS: return IC_TS;
+        case M_FONT: return IC_FONT;
+        case M_BRIGHT: return IC_BRIGHT;
+        case M_BG: return IC_BG;
+        case M_CAPSKEY: return IC_CAPS;
+        case M_WEB: return IC_WEB;
+        case M_BATT: return IC_BATT;
+        case M_SEC: return IC_SEC;
+        case M_STATUS: return IC_STATUS;
+        case M_LOADER: return IC_EXIT;
+        default: return IC_NONE;
+    }
+}
 
 static void draw_menu(void) {
     ov_clear();
@@ -368,7 +396,9 @@ static void draw_menu(void) {
     items[M_SHARE] = "Share hearts";
     items[M_LOADER] = "Back to the loader";
     menu_items_now = items;
+    list_icon = menu_icon;
     draw_list(r0, end, M_COUNT, menu_sel, menu_item);
+    list_icon = NULL;
 }
 
 static void clip_item(int i, char *out, size_t cap) { snprintf(out, cap, " %2d  %.90s", i + 1, clipboard_get(i)); }
@@ -1223,6 +1253,16 @@ void ui_tick(void) {
     static int64_t last_hb;
     if (now - last_hb > 3000000) {   // a heartbeat in the log, to see which part goes quiet when something freezes
         last_hb = now;
+        ESP_LOGI(TAG, "ram internal free %uK min %uK biggest block %uK, DMA biggest %uK, extra free %uK", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024), (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024), (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) / 1024), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+        {   // stack left at the worst moment, in bytes, for the tasks that hold the most internal RAM
+            static const char *const names[] = {"ml_net_io", "ml_derp_tx", "ml_coord", "ml_wg_mgr", "net_sw", "ml_udp_rx", "tunnel", "syncd", "webadmin", "webconn"};
+            char line[200]; int n = snprintf(line, sizeof line, "stack left:");
+            for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+                TaskHandle_t th = xTaskGetHandle(names[i]);
+                if (th && n < (int)sizeof line - 24) n += snprintf(line + n, sizeof line - n, " %s %u", names[i], (unsigned)uxTaskGetStackHighWaterMark(th));
+            }
+            ESP_LOGI(TAG, "%s", line);
+        }
         ESP_LOGI(TAG, "hb state=%d sess=%d keys=%u scans=%u screen=%u cm=%d rscroll=%d io3edges=%u rdok=%u rdfail=%u io3=%d", state, sess_state(),
                  (unsigned)a11_keys_event_count(), (unsigned)a11_keys_poll_count(), (unsigned)display_frames(), cm_active, rscroll,
                  (unsigned)a11_keys_io3_edges(), (unsigned)a11_keys_read_ok(), (unsigned)a11_keys_read_fail(), a11_keys_io3_level());

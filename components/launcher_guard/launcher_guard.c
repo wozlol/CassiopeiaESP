@@ -33,6 +33,7 @@ static bool running_is(const char *name) {   // this program is the one built wi
 }
 
 void launcher_guard_go_loader(void) {
+    display_busy_mark();
     const esp_partition_t *f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
     if (f) esp_ota_set_boot_partition(f);
     esp_restart();
@@ -40,16 +41,7 @@ void launcher_guard_go_loader(void) {
 
 // GUI and Esc together go back to the loader at once. A tiny hourglass shows in the lower left first, in case the jump takes a moment.
 static void hourglass_then_loader(void) {
-    static const uint8_t HG[9] = {0x7F, 0x41, 0x22, 0x14, 0x08, 0x14, 0x2A, 0x5D, 0x7F};
-    enum { SC = 2, PAD = 4, W = 7 * SC + 2 * PAD, H = 9 * SC + 2 * PAD };
-    uint16_t *px = heap_caps_calloc((size_t)W * H, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (px) {
-        for (int r = 0; r < 9; r++) for (int c = 0; c < 7; c++) if (HG[r] & (0x40 >> c))
-            for (int dy = 0; dy < SC; dy++) for (int dx = 0; dx < SC; dx++) px[(PAD + r * SC + dy) * W + PAD + c * SC + dx] = 0xFFFF;
-        display_raw(true);
-        display_draw_pixels(6, 320 - H - 6, W, H, px);
-        free(px);
-    }
+    display_busy_mark();
     ESP_LOGW(TAG, "GUI and Esc, back to the loader");
     launcher_guard_go_loader();
 }

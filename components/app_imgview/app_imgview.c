@@ -241,8 +241,9 @@ static int64_t render_end_us, render_ms;    // keys that piled up during a slow 
 
 typedef struct pc_s pc_t;
 static pc_t *cur;   // the cached picture on screen
+static void rf_reset(void);
 static void free_rasters(void) { for (int i = 0; i < 2; i++) { if (!R[i].shared) free(R[i].px); R[i].px = NULL; R[i].shared = false; R[i].w = R[i].h = R[i].den = 0; } }
-static void free_all(void) { free_rasters(); if (gifd) { gif_close(gifd); gifd = NULL; } free(src); src = NULL; src_len = 0; jfast = NULL; cur = NULL; if (jfile) { fclose(jfile); jfile = NULL; } }
+static void free_all(void) { rf_reset(); free_rasters(); if (gifd) { gif_close(gifd); gifd = NULL; } free(src); src = NULL; src_len = 0; jfast = NULL; cur = NULL; if (jfile) { fclose(jfile); jfile = NULL; } }
 
 // ---------- the pictures kept ready ----------
 // For each big camera picture that was looked at or is about to be: the decoder with its index and the small copy of the whole picture. Coming
@@ -284,6 +285,50 @@ static void pc_trim(void) {   // keep the small copies within their share of mem
         if (!best) break;
         free(best->ov); best->ov = NULL;
     }
+}
+// Memory in the extra RAM. What is kept for speed gives way to the picture on screen: other pictures' zoomed parts, then their small copies, then whole entries,
+// least recently used first, until one free piece of the wanted size exists. The picture on screen and anything being made are never touched.
+static volatile int pre_gen, pre_n;
+static volatile int fg_busy;   // the picture on screen is being decoded, work for other pictures waits
+static volatile int ui_busy, ref_busy;   // the screen task is decoding, the sharpening task is decoding: fg_busy is either of them
+static volatile int64_t last_fg_us;   // the last key, touch or open of the picture on screen
+static TaskHandle_t pre_task;
+#define FG_RESERVE (3500 * 1024)   // what the picture on screen may need for a zoomed part, background work never takes the last of it
+static size_t psram_block(void) { return heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM); }
+static bool make_room(size_t need) {
+    if (psram_block() >= need) return true;
+    pre_n = 0; pre_gen++;   // nothing new is started for other pictures meanwhile
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    bool ok = false;
+    for (int pass = 0; pass < 3 && !ok; pass++) {
+        for (;;) {
+            pc_t *best = NULL;
+            for (int i = 0; i < PC_N; i++) {
+                if (pcs[i].state != 2 || pcs[i].making || &pcs[i] == cur) continue;
+                if (pass == 0 && !pcs[i].win) continue;
+                if (pass == 1 && !pcs[i].ov) continue;
+                if (!best || pcs[i].used < best->used) best = &pcs[i];
+            }
+            if (!best) break;
+            if (pass == 0) { free(best->win); best->win = NULL; }
+            else if (pass == 1) { free(best->ov); best->ov = NULL; }
+            else pc_drop(best);
+            if (psram_block() >= need) { ok = true; break; }
+        }
+    }
+    xSemaphoreGiveRecursive(pc_lock);
+    ESP_LOGI(TAG, "made room for %u KB in the extra RAM: %s, largest free piece %u KB", (unsigned)(need / 1024), ok ? "yes" : "no", (unsigned)(psram_block() / 1024));
+    return ok || psram_block() >= need;
+}
+// Work for other pictures gives way while the picture on screen is decoded and while less than FG_RESERVE is free in one piece.
+static bool bg_wait(int gen) {
+    while (gen == pre_gen && (fg_busy || psram_block() < FG_RESERVE)) vTaskDelay(pdMS_TO_TICKS(150));
+    return gen == pre_gen;
+}
+// The quick copies on the card, the writes and the long decodes for the whole folder, wait until the person has not pressed anything for a moment.
+static bool bg_wait_idle(int gen) {
+    while (gen == pre_gen && (fg_busy || esp_timer_get_time() - last_fg_us < 1000000LL || psram_block() < FG_RESERVE)) vTaskDelay(pdMS_TO_TICKS(150));
+    return gen == pre_gen;
 }
 static void exif_scan(const uint8_t *d, size_t n, int *orient, size_t *toff, size_t *tlen);
 // Opens the picture's headers into the entry. False when it is not a big baseline JPEG.
@@ -428,7 +473,7 @@ static void r_make(pc_t *e) {   // decodes the whole picture at a quarter and ke
     int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
     uint16_t *px = heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!px) return;
-    if (jf_region(e->jf, 4, 0, 0, rw, rh, px)) {
+    if (jf_region_bg(e->jf, 4, 0, 0, rw, rh, px)) {
         cio_t *f = cio_wopen(e->path, e->key, 'r');
         if (f) {
             rhdr_t h = {RMAGIC, e->key, (uint16_t)e->w, (uint16_t)e->h, (uint16_t)(rw / 4), (uint16_t)(rh / 4)};
@@ -494,7 +539,8 @@ static bool pc_make_ov(pc_t *e) {   // the whole picture at one eighth. This pas
     else px = heap_caps_malloc((size_t)(rw / 8) * (rh / 8) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!px) { e->making = 0; return false; }
     if (!from_card) {
-        if (!jf_region(e->jf, 8, 0, 0, rw, rh, px)) { free(px); e->making = 0; return false; }
+        bool got = xTaskGetCurrentTaskHandle() == pre_task ? jf_region_bg(e->jf, 8, 0, 0, rw, rh, px) : jf_region(e->jf, 8, 0, 0, rw, rh, px);
+        if (!got) { free(px); e->making = 0; return false; }
         ESP_LOGI(TAG, "%s: whole picture at 1/8 and the index in %lld ms, %d ms of that reading the card", e->path, (long long)((esp_timer_get_time() - t0) / 1000), jf_io_ms(e->jf));
     }
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
@@ -529,14 +575,12 @@ static pc_t *pc_get(const char *path) {
     }
 }
 static char pre_paths[4][260];
-static int pre_n;
-static volatile int pre_gen;
-static TaskHandle_t pre_task;
 static char scan_dir[260], scan_cur[64];
 static volatile int scanning;
 static int name_cmp(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
 static void save_unsaved(void) {   // quick copies of what the person looked at
     for (;;) {
+        if (!bg_wait_idle(pre_gen)) return;
         pc_t *e = NULL;
         xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
         for (int i = 0; i < PC_N; i++) if (pcs[i].state == 2 && pcs[i].ov && pcs[i].unsaved && !pcs[i].making) { e = &pcs[i]; break; }
@@ -571,6 +615,7 @@ static void scan_folder(int gen) {
     for (int step = 1; step < 2 * n && gen == pre_gen; step++) {
         int i = (step & 1) ? ci + (step + 1) / 2 : ci - step / 2;   // ahead, behind, further ahead, further behind
         if (i < 0 || i >= n) continue;
+        if (!bg_wait_idle(gen)) break;
         pc_t *t = heap_caps_calloc(1, sizeof *t, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!t) break;
         char path[300];
@@ -614,6 +659,7 @@ static void preload_task(void *arg) {
             gen = pre_gen;
             for (int i = 0; i < pre_n && gen == pre_gen; i++) {
                 char path[260];
+                if (!bg_wait(gen)) break;   // waits here, before an entry is claimed: a picture someone wants to open must never wait on a held entry
                 xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
                 snprintf(path, sizeof path, "%.259s", pre_paths[i]);
                 pc_t *e = pc_find(path);
@@ -957,8 +1003,139 @@ static void build_steps(size_t budget) {
     if (den_over < den_min) den_over = den_min;
 }
 
+// ---------- progressive zoom ----------
+// A zoom shows the best copy already in memory at once, stretched, and a task makes the sharp part for this step. When it is ready it is put on screen,
+// the picture never waits and nothing is thrown away on the card. Zooming back out uses the sharper part it already has.
+typedef struct { pc_t *e; uint32_t key; int dt, lx, ly, hx, hy, rawW, rawH, gen; float vmax; } rf_req_t;
+static struct {
+    rf_req_t q;                 // the latest part that is wanted
+    bool want, running;
+    int gen;
+    uint16_t *px; pc_t *pe; int pdt, px0, py0, pw, ph;   // a finished part waiting to be taken by the screen
+    pc_t *fail_e; int fail_dt, fail_lx, fail_ly, fail_hx, fail_hy;   // a part that could not be made, not asked for again at the same place
+} RF;
+static volatile int ref_abort;
+static TaskHandle_t ref_task;
+static void rf_reset(void) {
+    pc_init();
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    RF.want = false; ref_abort = 1;
+    free(RF.px); RF.px = NULL; RF.pe = NULL; RF.fail_e = NULL;
+    xSemaphoreGiveRecursive(pc_lock);
+}
+static bool win_geom(int dt, int lx, int ly, int hx, int hy, float vmax, int rawW_, int rawH_, int attempt, int *ox0, int *oy0, int *oww, int *ohh) {
+    int mx = (int)(vmax * 0.4f);   // room around
+    if (attempt == 1) mx /= 4; else if (attempt == 2) mx = 0;
+    long area_cap = 1500000L * dt * dt;     // at most about 1.5 million decoded pixels
+    for (;;) {
+        long wx = (long)(hx - lx + 1) + 2L * mx, wy = (long)(hy - ly + 1) + 2L * mx;
+        if (wx * wy <= area_cap || mx == 0) break;
+        mx /= 2;
+    }
+    int x0 = (lx - mx) & ~15, y0 = (ly - mx) & ~15;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    int x1 = (hx + mx + 16) & ~15, y1 = (hy + mx + 16) & ~15;
+    if (x1 > rawW_) x1 = rawW_;
+    if (y1 > rawH_) y1 = rawH_;
+    int ww = ((x1 - x0) / dt) * dt, hh = ((y1 - y0) / dt) * dt;
+    if (ww < dt || hh < dt) return false;
+    *ox0 = x0; *oy0 = y0; *oww = ww; *ohh = hh;
+    return true;
+}
+static void ref_task_fn(void *arg) {
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        for (;;) {
+            xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+            if (!RF.want) { xSemaphoreGiveRecursive(pc_lock); break; }
+            rf_req_t q = RF.q;
+            RF.want = false;
+            if (q.e->state != 2 || !q.e->jf || q.e->key != q.key) { xSemaphoreGiveRecursive(pc_lock); continue; }   // the picture was let go meanwhile
+            RF.running = true; ref_abort = 0; q.e->making = 1; ref_busy = 1; fg_busy = 1;
+            xSemaphoreGiveRecursive(pc_lock);
+            uint16_t *px = NULL;
+            int x0 = 0, y0 = 0, ww = 0, hh = 0;
+            bool ok = false;
+            for (int attempt = 0; attempt < 3 && !ok && !ref_abort; attempt++) {
+                if (!win_geom(q.dt, q.lx, q.ly, q.hx, q.hy, q.vmax, q.rawW, q.rawH, attempt, &x0, &y0, &ww, &hh)) break;
+                size_t bytes = (size_t)(ww / q.dt) * (hh / q.dt) * 2;
+                make_room(bytes + 64 * 1024);
+                px = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!px) { ESP_LOGW(TAG, "sharp part %dx%d at 1/%d needs %u KB, largest free piece %u KB, try %d", ww, hh, q.dt, (unsigned)(bytes / 1024), (unsigned)(psram_block() / 1024), attempt + 1); continue; }
+                int64_t td = esp_timer_get_time();
+                ok = jf_region_stop(q.e->jf, q.dt, x0, y0, ww, hh, px, &ref_abort);
+                ESP_LOGI(TAG, "sharp part %dx%d at 1/%d decoded in %lld ms%s", ww, hh, q.dt, (long long)((esp_timer_get_time() - td) / 1000), ok ? "" : ", stopped or failed");
+                if (!ok) { free(px); px = NULL; }
+            }
+            xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+            q.e->making = 0; RF.running = false; ref_busy = 0; fg_busy = ui_busy;
+            if (ok && q.gen == RF.gen) { free(RF.px); RF.px = px; RF.pe = q.e; RF.pdt = q.dt; RF.px0 = x0; RF.py0 = y0; RF.pw = ww / q.dt; RF.ph = hh / q.dt; }
+            else {
+                free(px);
+                if (!ok && !ref_abort && q.gen == RF.gen) { RF.fail_e = q.e; RF.fail_dt = q.dt; RF.fail_lx = q.lx; RF.fail_ly = q.ly; RF.fail_hx = q.hx; RF.fail_hy = q.hy; }
+            }
+            xSemaphoreGiveRecursive(pc_lock);
+        }
+    }
+}
+static void rf_request(pc_t *e, int dt, int lx, int ly, int hx, int hy, float vmax) {
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    bool failed = RF.fail_e == e && RF.fail_dt == dt && RF.fail_lx == lx && RF.fail_ly == ly && RF.fail_hx == hx && RF.fail_hy == hy;
+    rf_req_t *q = &RF.q;
+    bool same = (RF.want || RF.running) && q->e == e && q->dt == dt && q->lx == lx && q->ly == ly && q->hx == hx && q->hy == hy;
+    if (!failed && !same) {
+        q->e = e; q->key = e->key; q->dt = dt; q->lx = lx; q->ly = ly; q->hx = hx; q->hy = hy; q->rawW = rawW; q->rawH = rawH; q->vmax = vmax; q->gen = ++RF.gen;
+        RF.want = true;
+        if (RF.running) ref_abort = 1;   // the part being made is for a place no longer wanted
+    }
+    xSemaphoreGiveRecursive(pc_lock);
+    if (failed || same) return;
+    if (!ref_task) xTaskCreatePinnedToCore(ref_task_fn, "imgref", 5120, NULL, 2, &ref_task, 1);
+    if (ref_task) xTaskNotifyGive(ref_task);
+}
+static bool covers_r(const raster_t *r, int lx, int ly, int hx, int hy) {
+    return r->px && lx >= r->x0 && ly >= r->y0 && hx < r->x0 + r->w * r->den && hy < r->y0 + r->h * r->den;
+}
+// Puts a finished part in place of the one on screen, the entry keeps it so coming back to this picture at this zoom shows it at once.
+static void adopt_window(raster_t *r, uint16_t *px, int dt, int x0, int y0, int w, int h) {
+    if (r->px && !r->shared) free(r->px);
+    free(cur->win);
+    r->px = px; r->w = w; r->h = h; r->den = dt; r->x0 = x0; r->y0 = y0; r->shared = true;
+    cur->win = px; cur->winw = w; cur->winh = h; cur->wind = dt; cur->winx0 = x0; cur->winy0 = y0;
+    pc_trim_win();
+}
+// The finished sharp part, if it is the one wanted now. One that is not is let go.
+static bool rf_take(int dt, int lx, int ly, int hx, int hy) {
+    bool ok = false;
+    xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+    if (RF.px) {
+        ok = RF.pe == cur && RF.pdt == dt && lx >= RF.px0 && ly >= RF.py0 && hx < RF.px0 + RF.pw * dt && hy < RF.py0 + RF.ph * dt;
+        if (ok) { adopt_window(&R[1], RF.px, dt, RF.px0, RF.py0, RF.pw, RF.ph); RF.px = NULL; RF.pe = NULL; }
+        else { free(RF.px); RF.px = NULL; RF.pe = NULL; }
+    }
+    xSemaphoreGiveRecursive(pc_lock);
+    return ok;
+}
+// The best copy in memory for a view whose sharp part is not made yet: the part on screen from a coarser step, the saved part, or the small copy of the whole picture.
+static raster_t *rf_fallback(int dt, int lx, int ly, int hx, int hy) {
+    raster_t *r = &R[1];
+    if (r->px && r->den > dt && covers_r(r, lx, ly, hx, hy)) return r;
+    if (cur->win && cur->wind > dt && lx >= cur->winx0 && ly >= cur->winy0 && hx < cur->winx0 + cur->winw * cur->wind && hy < cur->winy0 + cur->winh * cur->wind) {
+        if (r->px && !r->shared) free(r->px);
+        r->px = cur->win; r->w = cur->winw; r->h = cur->winh; r->den = cur->wind; r->x0 = cur->winx0; r->y0 = cur->winy0; r->shared = true;
+        return r;
+    }
+    if (cur->ov) {
+        raster_t *o = &R[0];
+        if (!o->px) { o->px = cur->ov; o->w = cur->ovw; o->h = cur->ovh; o->den = 8; o->x0 = o->y0 = 0; o->shared = true; }
+        return o;
+    }
+    return NULL;
+}
+
 // The decoded copy to draw the zoom z from, decoded now if it is not there yet.
-static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
+static raster_t *copy_for_inner(float z, float vx, float vy, float vw, float vh) {
     if (kind == K_RAW || kind == K_GIF) return &R[1];
     if (kind == K_JFAST) {   // vx, vy, vw, vh: the part of the picture on screen, as it is seen
         int dt = den_ideal(z);
@@ -967,6 +1144,7 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
             if (!r->px) {
                 if (!cur->ov) {
                     label("Loading...");
+                    make_room((size_t)(cur->w / 8) * (cur->h / 8) * 2 + 64 * 1024);
                     if (!pc_make_ov(cur)) { fail("That JPEG could not be decoded."); return NULL; }
                 }
                 r->px = cur->ov; r->w = cur->ovw; r->h = cur->ovh; r->den = 8; r->x0 = r->y0 = 0; r->shared = true;
@@ -983,8 +1161,9 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
         orient_map(orient, ex, ey, rawW, rawH, &bx, &by);
         int lx = ax < bx ? ax : bx, hx = ax < bx ? bx : ax, ly = ay < by ? ay : by, hy = ay < by ? by : ay;
         raster_t *r = &R[1];
-        bool have = r->px && r->den == dt && lx >= r->x0 && ly >= r->y0 && hx < r->x0 + r->w * dt && hy < r->y0 + r->h * dt;
+        bool have = r->px && r->den <= dt && lx >= r->x0 && ly >= r->y0 && hx < r->x0 + r->w * r->den && hy < r->y0 + r->h * r->den;   // as sharp as wanted or sharper
         if (have) return r;
+        if (rf_take(dt, lx, ly, hx, hy)) return r;
         if (cur->win && cur->wind == dt && lx >= cur->winx0 && ly >= cur->winy0 && hx < cur->winx0 + cur->winw * dt && hy < cur->winy0 + cur->winh * dt) {   // made on an earlier visit
             if (r->px && !r->shared) free(r->px);
             r->px = cur->win; r->w = cur->winw; r->h = cur->winh; r->den = dt; r->x0 = cur->winx0; r->y0 = cur->winy0; r->shared = true;
@@ -998,36 +1177,45 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
             ESP_LOGI(TAG, "quarter size copy from the card");
             return r;
         }
-        int mx = (int)(fmaxf(vw, vh) * 0.4f);   // room around
-        long area_cap = 1500000L * dt * dt;     // at most about 1.5 million decoded pixels
-        for (;;) {
-            long wx = (long)(hx - lx + 1) + 2L * mx, wy = (long)(hy - ly + 1) + 2L * mx;
-            if (wx * wy <= area_cap || mx == 0) break;
-            mx /= 2;
+        {   // shown at once from what is in memory, the sharp part comes from the task
+            raster_t *fb = rf_fallback(dt, lx, ly, hx, hy);
+            if (fb) { rf_request(cur, dt, lx, ly, hx, hy, fmaxf(vw, vh)); return fb; }
         }
-        int x0 = (lx - mx) & ~15, y0 = (ly - mx) & ~15;
-        if (x0 < 0) x0 = 0;
-        if (y0 < 0) y0 = 0;
-        int x1 = (hx + mx + 16) & ~15, y1 = (hy + mx + 16) & ~15;
-        if (x1 > rawW) x1 = rawW;
-        if (y1 > rawH) y1 = rawH;
-        int ww = ((x1 - x0) / dt) * dt, hh = ((y1 - y0) / dt) * dt;
-        if (ww < dt || hh < dt) return NULL;
-        if (r->px) { if (!r->shared) free(r->px); else if (r->px == cur->win) { free(cur->win); cur->win = NULL; } r->px = NULL; r->shared = false; }
-        label("Loading...");
-        r->px = heap_caps_malloc((size_t)(ww / dt) * (hh / dt) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!r->px) {   // memory is short: what was made ahead for other pictures goes, then it is tried once more
-            pre_n = 0; pre_gen++;
-            xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
-            for (int k = 0; k < PC_N; k++) if (pcs[k].state == 2 && &pcs[k] != cur) pc_drop(&pcs[k]);
-            xSemaphoreGiveRecursive(pc_lock);
-            r->px = heap_caps_malloc((size_t)(ww / dt) * (hh / dt) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        // Nothing in memory to show yet: three tries, each with less room around the wanted part: the whole margin, a quarter of it, none. A short memory makes the part smaller, it does not end the picture.
+        int ww = 0, hh = 0, x0 = 0, y0 = 0;
+        bool okd = false, had_mem = false;
+        const char *why = "";
+        for (int attempt = 0; attempt < 3 && !okd; attempt++) {
+            int mx = (int)(fmaxf(vw, vh) * 0.4f);   // room around
+            if (attempt == 1) mx /= 4; else if (attempt == 2) mx = 0;
+            long area_cap = 1500000L * dt * dt;     // at most about 1.5 million decoded pixels
+            for (;;) {
+                long wx = (long)(hx - lx + 1) + 2L * mx, wy = (long)(hy - ly + 1) + 2L * mx;
+                if (wx * wy <= area_cap || mx == 0) break;
+                mx /= 2;
+            }
+            x0 = (lx - mx) & ~15; y0 = (ly - mx) & ~15;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            int x1 = (hx + mx + 16) & ~15, y1 = (hy + mx + 16) & ~15;
+            if (x1 > rawW) x1 = rawW;
+            if (y1 > rawH) y1 = rawH;
+            ww = ((x1 - x0) / dt) * dt; hh = ((y1 - y0) / dt) * dt;
+            if (ww < dt || hh < dt) return NULL;
+            if (r->px) { if (!r->shared) free(r->px); else if (r->px == cur->win) { free(cur->win); cur->win = NULL; } r->px = NULL; r->shared = false; }
+            size_t bytes = (size_t)(ww / dt) * (hh / dt) * 2;
+            label("Loading...");
+            make_room(bytes + 64 * 1024);
+            r->px = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!r->px) { why = "no memory"; ESP_LOGW(TAG, "part %dx%d at 1/%d needs %u KB, largest free piece %u KB, try %d", ww, hh, dt, (unsigned)(bytes / 1024), (unsigned)(psram_block() / 1024), attempt + 1); continue; }
+            had_mem = true;
+            int64_t td = esp_timer_get_time();
+            okd = jf_region(jfast, dt, x0, y0, ww, hh, r->px);
+            if (okd && !jf_indexed(jfast)) ESP_LOGI(TAG, "no index yet, that part was found by reading from the start");
+            ESP_LOGI(TAG, "part %dx%d at 1/%d decoded in %lld ms%s", ww, hh, dt, (long long)((esp_timer_get_time() - td) / 1000), okd ? "" : ", FAILED");
+            if (!okd) { why = jf_last_fail(); ESP_LOGW(TAG, "part decode failed, try %d: %s", attempt + 1, why); free(r->px); r->px = NULL; }
         }
-        int64_t td = esp_timer_get_time();
-        bool okd = r->px && jf_region(jfast, dt, x0, y0, ww, hh, r->px);
-        if (okd && !jf_indexed(jfast)) ESP_LOGI(TAG, "no index yet, that part was found by reading from the start");
-        ESP_LOGI(TAG, "part %dx%d at 1/%d decoded in %lld ms", ww, hh, dt, (long long)((esp_timer_get_time() - td) / 1000));
-        if (!okd) { free(r->px); r->px = NULL; fail("Not enough memory for that part of the picture."); return NULL; }
+        if (!okd) { fail(had_mem ? "That part of the picture could not be read, try again." : "Not enough memory for that part of the picture."); return NULL; }
         r->w = ww / dt; r->h = hh / dt; r->den = dt; r->x0 = x0; r->y0 = y0;
         free(cur->win);   // the entry keeps this part, so coming back to this picture at this zoom shows it at once
         cur->win = r->px; cur->winw = r->w; cur->winh = r->h; cur->wind = dt; cur->winx0 = x0; cur->winy0 = y0;
@@ -1042,6 +1230,13 @@ static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
     if (!r->px || r->den != want) {
         if (!decode_into(r, want)) return NULL;
     }
+    return r;
+}
+static raster_t *copy_for(float z, float vx, float vy, float vw, float vh) {
+    ui_busy = 1; fg_busy = 1;   // work for other pictures stops and waits while this one is made
+    last_fg_us = esp_timer_get_time();
+    raster_t *r = copy_for_inner(z, vx, vy, vw, vh);
+    ui_busy = 0; fg_busy = ref_busy;
     return r;
 }
 
@@ -1407,7 +1602,7 @@ bool imgview_open(uint8_t *data, uint32_t len) {
     return finish_open(budget);
 }
 
-bool imgview_file(const char *path) {
+static bool imgview_file_inner(const char *path) {
     label("Loading...");   // at once, before any of the slow work, so a key press always gets an answer
     struct stat st;
     if (stat(path, &st) != 0 || st.st_size <= 0) { fail("That file could not be found."); return false; }
@@ -1463,7 +1658,17 @@ bool imgview_file(const char *path) {
     return imgview_open(d, (uint32_t)st.st_size);
 }
 
+bool imgview_file(const char *path) {
+    last_fg_us = esp_timer_get_time();
+    jf_set_fg_flag(&fg_busy);
+    ui_busy = 1; fg_busy = 1;   // work for other pictures stops while this one opens
+    bool ok = imgview_file_inner(path);
+    ui_busy = 0; fg_busy = ref_busy;
+    return ok;
+}
+
 iv_action_t imgview_key(uint16_t code) {
+    last_fg_us = esp_timer_get_time();
     bool close_key = !(code == HID_ENTER || code == HID_EQUALS || code == HID_MINUS || code == HID_RIGHT || code == HID_LEFT || code == HID_UP || code == HID_DOWN || code == HID_SPACE);
     if (code == HID_SPACE) return IV_HEART;   // Space hearts the picture, the caller keeps the list of favorites
     if (!close_key && piled_up()) return IV_NONE;
@@ -1480,6 +1685,7 @@ iv_action_t imgview_key(uint16_t code) {
 
 static bool tap_out;   // set by imgview_touch2 when Ctrl is down: a tap zooms out
 iv_action_t imgview_touch(touch_event_t te) {
+    last_fg_us = esp_timer_get_time();
     static int ix, iy;
     static float cx0, cy0;          // where the view was when the finger came down
     static int64_t it0;
@@ -1532,6 +1738,13 @@ void imgview_redraw(void) { if (is_open) render(); }
 bool imgview_animating(void) { return is_open && kind == K_GIF && gif_playing; }
 // Called often while a picture is open. Shows the next frame of an animation when it is time. True when the screen changed.
 bool imgview_tick(void) {
+    if (is_open && kind == K_JFAST) {   // a sharper part was finished by the task: draw it
+        bool ready;
+        xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
+        ready = RF.px && RF.pe == cur;
+        xSemaphoreGiveRecursive(pc_lock);
+        if (ready) { render(); return true; }
+    }
     if (!is_open || kind != K_GIF || !gif_playing) return false;
     int64_t now = esp_timer_get_time();
     if (now < gif_next_us) return false;
@@ -1631,4 +1844,50 @@ uint16_t *imgview_thumb(const char *path, int tw, int th) {
         }
     }
     return px;
+}
+
+// ---------- the picture cache on the card ----------
+// How much the quick copies and thumbnails in the hidden .cache folder take. A big folder can take a while to count, so counting stops after
+// about half a second and says it was not finished. Copies inside the vault are not counted.
+size_t imgview_cache_bytes(bool *complete) {
+    size_t total = 0;
+    bool done = true;
+    DIR *d = opendir(QDIR);
+    if (d) {
+        int64_t t0 = esp_timer_get_time();
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char p[96];
+            struct stat st;
+            snprintf(p, sizeof p, QDIR "/%.60s", de->d_name);
+            if (stat(p, &st) == 0) total += (size_t)st.st_size;
+            if (esp_timer_get_time() - t0 > 500000) { done = false; break; }
+        }
+        closedir(d);
+    }
+    if (complete) *complete = done;
+    return total;
+}
+// Takes away every quick copy and thumbnail on the card and what is held for other pictures in memory. They are made again when pictures are looked at.
+int imgview_cache_purge(size_t *freed) {
+    imgview_cache_free();
+    int n = 0;
+    size_t bytes = 0;
+    DIR *d = opendir(QDIR);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char p[96];
+            struct stat st;
+            snprintf(p, sizeof p, QDIR "/%.60s", de->d_name);
+            if (stat(p, &st) == 0) bytes += (size_t)st.st_size;
+            if (remove(p) == 0) n++;
+        }
+        closedir(d);
+    }
+    room_left = -1;   // the space on the card is looked at again
+    if (freed) *freed = bytes;
+    return n;
 }

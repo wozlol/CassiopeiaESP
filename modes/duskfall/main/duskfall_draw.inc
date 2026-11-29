@@ -638,7 +638,7 @@ static uint32_t last_hud_sig;
 static int last_state = -1, last_menu_sig;
 static uint16_t *sendbuf;
 static int last_panels[8] = {-1};
-static float last_fade = 1.0f, qfade = 1.0f;   // the fade moves in sixteenth steps so a screen is not sent for every tiny change
+static float last_fade = 1.0f, qfade = 1.0f;   // the fade moves in eighth steps so a screen is not sent for every tiny change
 static int last_quality, bg_tick;
 static void emit_rect(int x, int y, int w, int h, uint16_t *buf);
 
@@ -758,7 +758,7 @@ static void render_frame(float t_anim) {
     for (int n = 0; n < 3; n++) hud = hud * 33u + nextq[n].shape * 5u + nextq[n].rot * 3u + nextq[n].hue + nextq[n].letters[0] * 7u + nextq[n].letters[1] * 11u + nextq[n].letters[2] * 13u + nextq[n].bomb;
     int msig = state == ST_MENU || state == ST_TITLE ? menu_sel * 1000 + 100000 * (menu_from + 1) : 0;
     for (int i = 0; i < NOPT; i++) msig = msig * 7 + S.optv[i];
-    qfade = scene_fade >= 0.999f ? 1.0f : floorf(scene_fade * 16.0f) / 16.0f;
+    qfade = scene_fade >= 0.999f ? 1.0f : floorf(scene_fade * 8.0f) / 8.0f;
     bool full = force_full || r_overflow || state != last_state || msig != last_menu_sig || bg_all_dirty || qfade != last_fade || quality != last_quality;
     last_fade = qfade; last_quality = quality;
     if (state == ST_OVER && over_t < 6) full = true;   // the end screen fades in and its prompt breathes
@@ -766,8 +766,8 @@ static void render_frame(float t_anim) {
     int cx0, cx1;
     if (bg_all_dirty || force_full) { for (int b = 0; b < NBANDS; b++) bg_refresh_band(b, t, &cx0, &cx1); bg_all_dirty = false; full = true; }
     else {   // one band now and then, less often as the play gets busier, so the scenery never takes time from the keys
-        static const int EVERY[4] = {1, 3, 10, 20};
-        if (++bg_tick >= EVERY[quality]) {
+        static const int EVERY[4] = {4, 8, 16, 32};
+        if (++bg_tick >= EVERY[quality] && frame_ms_ema < 30.0f) {
             bg_tick = 0;
             if (bg_refresh_band(bg_next_band, t, &cx0, &cx1)) add_span(cx0, bg_next_band * BH, cx1, bg_next_band * BH + BH);
             bg_next_band = (bg_next_band + 1) % NBANDS;

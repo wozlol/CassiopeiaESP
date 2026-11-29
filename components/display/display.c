@@ -35,7 +35,10 @@ static display_theme_t theme;
 static esp_lcd_panel_handle_t panel;
 static SemaphoreHandle_t tx_tokens;   // two tokens, one per line buffer
 static SemaphoreHandle_t lock;        // held while a pass draws, and by anything that changes geometry
-static uint16_t *linebuf[2];
+// Two fixed screen buffers in the fast internal RAM, BUF_ROWS pixel rows tall and the full width. Text rows and pictures both go out through them,
+// a text row taller than BUF_ROWS goes out in two or three slices. They are made once at start, so a font change never needs new memory.
+#define BUF_ROWS 16
+static uint16_t *dmabuf[2];
 static int cur_buf;
 static int font_idx, cw, ch, cols, rows;
 static const terminal_cell_t *cells;
@@ -113,52 +116,53 @@ static uint16_t resolve_bg(const terminal_cell_t *c) { return (c->bg_color == SE
 // Draws cells c0 up to c1 (exclusive) of text row r from row_cells, with the cursor in column cursor_col (or -1).
 static void draw_region(int r, int c0, int c1, const terminal_cell_t *row_cells, int cursor_col, int cursor_mode) {
     bool sel_row = sel_on && r * cols + cols > sel_lo && r * cols <= sel_hi;
-    uint16_t *buf = linebuf[cur_buf];
-    if (!buf) return;   // the row buffers could not be made for this font, nothing is drawn instead of crashing
-    DBG_STAGE(4);
-    xSemaphoreTake(tx_tokens, portMAX_DELAY);   // wait until this buffer is free, send() takes a token again
-    xSemaphoreGive(tx_tokens);
+    if (!dmabuf[0] || !dmabuf[1]) return;   // the screen buffers could not be made at start, nothing is drawn instead of crashing
     int stride = (c1 - c0) * cw;
     // Everything is drawn LEFT_PAD pixels in from the edge so letters never touch it. The first cell of a row also paints the pad pixel.
     int pad0 = c0 == 0 ? LEFT_PAD : 0;
     int x0 = c0 == 0 ? 0 : c0 * cw + LEFT_PAD;
     int tw = pad0 + stride;
     if (x0 + tw > W) tw = W - x0;   // the very last pixel column of the last cell falls off the panel
-    for (int c = c0; c < c1; c++) {
-        const terminal_cell_t *cell = &row_cells[c];
-        uint16_t fg = resolve_fg(cell), bg = resolve_bg(cell);
-        if (cell->attrs & ATTR_DIM) fg = (fg >> 1) & 0x7BEF;
-        if (cell->attrs & ATTR_REVERSE) { uint16_t t = fg; fg = bg; bg = t; }
-        if (sel_row && r * cols + c >= sel_lo && r * cols + c <= sel_hi) { uint16_t t = fg; fg = bg; bg = t; }
-        bool block = cursor_mode == CURSOR_BLOCK && c == cursor_col;
-        bool bar = cursor_mode == CURSOR_UNDERSCORE && c == cursor_col;
-        if (block) { uint16_t t = fg; fg = bg; bg = t; if (cell->fg_color == SENTINEL_FG && !(cell->attrs & ATTR_REVERSE)) bg = theme.cursor; }
-        if (cell->attrs & ATTR_INVISIBLE) fg = bg;
-        const a11_font_t *f = a11_font_get(font_idx, cell->attrs & ATTR_BOLD);
-        const uint8_t *g = a11_font_glyph(f, cell->cp ? cell->cp : ' ');
-        uint16_t fgs = sw(fg), bgs = sw(bg);
-        int rb = f->row_bytes;
-        for (int y = 0; y < ch; y++) {
-            unsigned bits = 0;
-            if (g) bits = rb == 1 ? g[y] : (unsigned)(g[y * 2] << 8 | g[y * 2 + 1]);
-            bool line = ((cell->attrs & ATTR_UNDERLINE) && y == ch - 1) || ((cell->attrs & ATTR_STRIKE) && y == ch / 2) ||
-                        (bar && y >= ch - (ch / 4 > 2 ? ch / 4 : 2));
-            uint16_t *px = buf + y * tw;
-            if (pad0 && c == c0) px[0] = bgs;
-            int base = pad0 + (c - c0) * cw;
-            for (int x = 0; x < cw; x++) if (base + x < tw) px[base + x] = (line || ((bits >> (8 * rb - 1 - x)) & 1)) ? fgs : bgs;
+    int slices = (ch + BUF_ROWS - 1) / BUF_ROWS, per = (ch + slices - 1) / slices;   // a row of up to BUF_ROWS pixels is one send, as before
+    for (int y0 = 0; y0 < ch; y0 += per) {
+        int y1 = y0 + per < ch ? y0 + per : ch;
+        uint16_t *buf = dmabuf[cur_buf];
+        DBG_STAGE(4);
+        xSemaphoreTake(tx_tokens, portMAX_DELAY);   // wait until this buffer is free, send() takes a token again
+        xSemaphoreGive(tx_tokens);
+        for (int c = c0; c < c1; c++) {
+            const terminal_cell_t *cell = &row_cells[c];
+            uint16_t fg = resolve_fg(cell), bg = resolve_bg(cell);
+            if (cell->attrs & ATTR_DIM) fg = (fg >> 1) & 0x7BEF;
+            if (cell->attrs & ATTR_REVERSE) { uint16_t t = fg; fg = bg; bg = t; }
+            if (sel_row && r * cols + c >= sel_lo && r * cols + c <= sel_hi) { uint16_t t = fg; fg = bg; bg = t; }
+            bool block = cursor_mode == CURSOR_BLOCK && c == cursor_col;
+            bool bar = cursor_mode == CURSOR_UNDERSCORE && c == cursor_col;
+            if (block) { uint16_t t = fg; fg = bg; bg = t; if (cell->fg_color == SENTINEL_FG && !(cell->attrs & ATTR_REVERSE)) bg = theme.cursor; }
+            if (cell->attrs & ATTR_INVISIBLE) fg = bg;
+            const a11_font_t *f = a11_font_get(font_idx, cell->attrs & ATTR_BOLD);
+            const uint8_t *g = a11_font_glyph(f, cell->cp ? cell->cp : ' ');
+            uint16_t fgs = sw(fg), bgs = sw(bg);
+            int rb = f->row_bytes;
+            for (int y = y0; y < y1; y++) {
+                unsigned bits = 0;
+                if (g) bits = rb == 1 ? g[y] : (unsigned)(g[y * 2] << 8 | g[y * 2 + 1]);
+                bool line = ((cell->attrs & ATTR_UNDERLINE) && y == ch - 1) || ((cell->attrs & ATTR_STRIKE) && y == ch / 2) ||
+                            (bar && y >= ch - (ch / 4 > 2 ? ch / 4 : 2));
+                uint16_t *px = buf + (y - y0) * tw;
+                if (pad0 && c == c0) px[0] = bgs;
+                int base = pad0 + (c - c0) * cw;
+                for (int x = 0; x < cw; x++) if (base + x < tw) px[base + x] = (line || ((bits >> (8 * rb - 1 - x)) & 1)) ? fgs : bgs;
+            }
         }
+        send(x0, r * ch + y0, tw, y1 - y0, buf);
+        cur_buf ^= 1;
     }
     if (c1 == cols) strip_need = true;
-    send(x0, r * ch, tw, ch, buf);
-    cur_buf ^= 1;
     frame_count++;
 }
 
 static volatile bool raw_mode;
-static uint16_t *rawbuf[2];
-static int raw_i;
-#define RAW_ROWS 16
 
 static void wait_idle(void);
 static void draw_strip(void) {
@@ -205,17 +209,27 @@ void display_raw(bool on) {
 // Pixels are already in the panel's byte order, so a decoder can write them straight in. Copied in strips through two DMA buffers.
 void display_draw_pixels(int x, int y, int w, int h, const uint16_t *px) {
     if (w <= 0 || h <= 0 || w > W) return;
-    if (!rawbuf[0]) for (int i = 0; i < 2; i++) rawbuf[i] = heap_caps_malloc((size_t)W * RAW_ROWS * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!rawbuf[0] || !rawbuf[1]) return;
+    if (!dmabuf[0] || !dmabuf[1]) return;
     xSemaphoreTake(lock, portMAX_DELAY);
-    for (int row = 0; row < h; row += RAW_ROWS) {
-        int n = h - row < RAW_ROWS ? h - row : RAW_ROWS;
+    for (int row = 0; row < h; row += BUF_ROWS) {
+        int n = h - row < BUF_ROWS ? h - row : BUF_ROWS;
         xSemaphoreTake(tx_tokens, portMAX_DELAY);
-        memcpy(rawbuf[raw_i], px + (size_t)row * w, (size_t)n * w * 2);
-        esp_lcd_panel_draw_bitmap(panel, x, y + row, x + w, y + row + n, rawbuf[raw_i]);
-        raw_i ^= 1;
+        memcpy(dmabuf[cur_buf], px + (size_t)row * w, (size_t)n * w * 2);
+        esp_lcd_panel_draw_bitmap(panel, x, y + row, x + w, y + row + n, dmabuf[cur_buf]);
+        cur_buf ^= 1;
     }
     xSemaphoreGive(lock);
+}
+
+void display_busy_mark(void) {
+    if (!lock || !panel || !dmabuf[0]) return;   // the screen is not up yet, nothing to paint on
+    static const uint8_t HG[9] = {0x7F, 0x41, 0x22, 0x14, 0x08, 0x14, 0x2A, 0x5D, 0x7F};   // 7 wide, 9 high
+    enum { SC = 2, PAD = 4, MW = 7 * SC + 2 * PAD, MH = 9 * SC + 2 * PAD };
+    uint16_t px[MW * MH] = {0};
+    for (int r = 0; r < 9; r++) for (int c = 0; c < 7; c++) if (HG[r] & (0x40 >> c))
+        for (int dy = 0; dy < SC; dy++) for (int dx = 0; dx < SC; dx++) px[(PAD + r * SC + dy) * MW + PAD + c * SC + dx] = 0xFFFF;
+    display_raw(true);
+    display_draw_pixels(6, H - MH - 6, MW, MH, px);
 }
 
 static void render_task(void *arg) {
@@ -261,14 +275,6 @@ static void render_task(void *arg) {
     }
 }
 
-static void alloc_linebufs(void) {
-    for (int i = 0; i < 2; i++) {
-        free(linebuf[i]);
-        linebuf[i] = heap_caps_malloc((size_t)W * ch * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    }
-    if (!linebuf[0] || !linebuf[1]) ESP_LOGE(TAG, "screen row buffers failed, font height %d, largest free DMA block %u", ch, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
-}
-
 static void wait_idle(void) {
     xSemaphoreTake(tx_tokens, portMAX_DELAY);
     xSemaphoreTake(tx_tokens, portMAX_DELAY);
@@ -279,12 +285,12 @@ static void wait_idle(void) {
 void display_clear(void) {
     xSemaphoreTake(lock, portMAX_DELAY);   // the render task also uses these buffers, a theme change while it draws used to crash
     wait_idle();
-    uint16_t *buf = linebuf[0];
+    uint16_t *buf = dmabuf[0];
     if (!buf) { xSemaphoreGive(lock); return; }
     uint16_t bgs = sw(theme.bg);
-    for (int i = 0; i < W * ch; i++) buf[i] = bgs;
-    for (int y = 0; y < H; y += ch) {
-        int h = (H - y) < ch ? (H - y) : ch;
+    for (int i = 0; i < W * BUF_ROWS; i++) buf[i] = bgs;
+    for (int y = 0; y < H; y += BUF_ROWS) {
+        int h = (H - y) < BUF_ROWS ? (H - y) : BUF_ROWS;
         send(0, y, W, h, buf);
         wait_idle();
     }
@@ -302,7 +308,6 @@ void display_set_font(int index, int *out_cols, int *out_rows) {
     ch = A11_FONTS[index * 2].h;
     cols = W / cw;
     rows = H / ch;
-    alloc_linebufs();
     drawn_x = drawn_y = -1;
     xSemaphoreGive(lock);
     display_clear();
@@ -377,7 +382,8 @@ esp_err_t display_init(void) {
     theme = THEME_NEON;
     lock = xSemaphoreCreateMutex();
     tx_tokens = xSemaphoreCreateCounting(2, 2);
-    for (int i = 0; i < 2; i++) if (!rawbuf[i]) rawbuf[i] = heap_caps_malloc((size_t)W * RAW_ROWS * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);   // made now, while there is room: later the radio and the tunnel have used the fast memory and a picture could not be drawn
+    for (int i = 0; i < 2; i++) if (!dmabuf[i]) dmabuf[i] = heap_caps_malloc((size_t)W * BUF_ROWS * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);   // made now, while there is room: later the radio and the tunnel have used the fast memory and a picture could not be drawn
+    if (!dmabuf[0] || !dmabuf[1]) ESP_LOGE(TAG, "screen buffers failed, largest free DMA block %u", (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
     spi_bus_config_t bus = {.mosi_io_num = BOARD_LCD_MOSI, .miso_io_num = -1, .sclk_io_num = BOARD_LCD_SCLK, .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = W * 32 * 2};
     ESP_ERROR_CHECK(spi_bus_initialize(BOARD_LCD_HOST, &bus, SPI_DMA_CH_AUTO));
     esp_lcd_panel_io_handle_t io;

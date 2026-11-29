@@ -45,25 +45,46 @@ static void fb_text(uint16_t *fb, int x, int y, const char *s, uint16_t color) {
         for (int r = 0; r < f->h; r++) for (int c = 0; c < 8; c++) if (g[r] & (0x80 >> c) && x + c < 480 && y + r < 320) fb[(y + r) * 480 + x + c] = color;
     }
 }
-// Draws one screen of Share hearts: a QR code on the right and a few lines of text on the left.
+// Text that wraps at spaces into a column maxc letters wide, 20 pixels a line. With fb NULL it only measures. Returns the y after the last line.
+static int fb_wrap(uint16_t *fb, int x, int y, int maxc, const char *s, uint16_t color) {
+    char line[64];
+    if (maxc > 60) maxc = 60;
+    if (maxc < 8) maxc = 8;
+    while (*s) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        int len = (int)strlen(s), n = len;
+        if (len > maxc) { n = maxc; for (int k = maxc; k > 0; k--) if (s[k] == ' ') { n = k; break; } }
+        memcpy(line, s, (size_t)n);
+        line[n] = 0;
+        if (fb) fb_text(fb, x, y, line, color);
+        y += 20;
+        s += n;
+    }
+    return y;
+}
+// Draws one screen of Share hearts: a QR code on the right and the text on the left, wrapped to fit the space the code leaves.
 static void share_draw(const char *head, const char *l1, const char *l2, const char *l3, const char *code, const char *foot) {
     uint16_t *fb = heap_caps_calloc(480 * 320, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!fb) { ESP_LOGW("share", "no memory for the screen"); return; }
     ESP_LOGW("share", "drawing: %s", head);
-    fb_text(fb, 12, 8, head, 0xFFFF);
-    fb_text(fb, 12, 40, l1, 0xFFFF);
-    fb_text(fb, 12, 62, l2, 0xFFFF);
-    fb_text(fb, 12, 84, l3, 0xFFFF);
+    int qrw = 0;
     if (code) {
         unsigned char m[QR_MAX_SIZE * QR_MAX_SIZE];
         int s = qr_encode(code, m), scale = 280 / (s + 8);
-        for (int y = 0; y < (s + 8) * scale; y++) for (int x = 0; x < (s + 8) * scale; x++) {
+        qrw = (s + 8) * scale;
+        for (int y = 0; y < qrw; y++) for (int x = 0; x < qrw; x++) {
             int mx = x / scale - 4, my = y / scale - 4;
             bool dark = mx >= 0 && my >= 0 && mx < s && my < s && m[my * s + mx];
-            if (20 + y < 320 && 20 + x < 480) fb[(20 + y) * 480 + 470 - (s + 8) * scale + x] = dark ? 0x0000 : 0xFFFF;
+            if (20 + y < 320 && 20 + x < 480) fb[(20 + y) * 480 + 470 - qrw + x] = dark ? 0x0000 : 0xFFFF;
         }
     }
-    fb_text(fb, 12, 296, foot, 0xFFFF);
+    int col = ((code ? 470 - qrw - 8 : 468) - 12) / 8;   // letters that fit left of the code
+    int y = fb_wrap(fb, 12, 8, col, head, 0xFFFF) + 8;
+    const char *const body[3] = {l1, l2, l3};
+    for (int i = 0; i < 3; i++) if (body[i][0]) y = fb_wrap(fb, 12, y, col, body[i], 0xFFFF) + 4;
+    int fy = 316 - (fb_wrap(NULL, 0, 0, col, foot, 0) / 20) * 20;   // the footer sits at the bottom, going up if it needs two lines
+    fb_wrap(fb, 12, fy, col, foot, 0xFFFF);
     display_raw(true);
     display_draw_pixels(0, 0, 480, 320, fb);
     free(fb);
@@ -106,10 +127,10 @@ static int share_screen(void) {
         if (!own) snprintf(url, sizeof url, "https://%s/hearts", net_ip());
         if (last == 0) {   // the screen is drawn again only when something changed
             last = 1;
-            if (!own) share_draw("Share hearts", b, "Same Wi-Fi as the phone.", "If it warns: Show Details,", url, "visit website. Esc stops  w own Wi-Fi");
+            if (!own) share_draw("Share hearts", b, "The phone must be on the same Wi-Fi.", "Scan the code. If the phone warns, tap Show Details, then Visit this website.", url, "Esc stops   w own Wi-Fi");
             else if (!started) share_draw("Share hearts", b, "The Wi-Fi could not start.", "", NULL, "Esc stops");
-            else if (step == 0) { char l[40]; snprintf(l, sizeof l, "Name %s", ssid); share_draw("1 of 2  Join the Wi-Fi", b, l, "Scan, or Enter for 2.", join, "Enter next   Esc stops"); }
-            else share_draw("2 of 2  Open the page", b, "If it warns: tap Show", "Details, visit this website.", url, "Esc stops");
+            else if (step == 0) { char l[40]; snprintf(l, sizeof l, "Name %s", ssid); share_draw("1 of 2  Join the Wi-Fi", b, l, "Scan the code to join, or press Enter for step 2.", join, "Enter next   Esc stops"); }
+            else share_draw("2 of 2  Open the page", b, "Scan the code. If the phone warns, tap Show Details, then Visit this website.", "", url, "Esc stops");
         }
         a11_event_t ev;
         if (xQueueReceive(key_q, &ev, pdMS_TO_TICKS(200)) != pdTRUE || !ev.down) continue;

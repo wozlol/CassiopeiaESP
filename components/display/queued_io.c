@@ -74,7 +74,8 @@ static esp_err_t send_small(qio_t *q, uint32_t flags, const void *data, size_t n
 
 static esp_err_t tx_cmd(qio_t *q, int cmd, bool more) {
     uint8_t c = (uint8_t)cmd;
-    return send_small(q, 0, &c, 1, more ? SPI_TRANS_CS_KEEP_ACTIVE : 0);
+    (void)more;   // chip select is not held between pieces, IDF 6 refuses a held select unless the bus was acquired, and the panel goes by the DC line
+    return send_small(q, 0, &c, 1, 0);
 }
 
 static esp_err_t qio_tx_param(esp_lcd_panel_io_t *io, int cmd, const void *param, size_t size) {
@@ -111,7 +112,6 @@ static esp_err_t qio_tx_color(esp_lcd_panel_io_t *io, int cmd, const void *color
         t->user = &side[idx];
         t->length = chunk * 8;
         t->tx_buffer = color;
-        if (!last) t->flags |= SPI_TRANS_CS_KEEP_ACTIVE;
         e = spi_device_queue_trans(q->dev, t, portMAX_DELAY);
         if (e != ESP_OK) return e;
         q->inflight++;

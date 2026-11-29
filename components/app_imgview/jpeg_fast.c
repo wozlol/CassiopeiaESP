@@ -3,7 +3,9 @@
 // That is what makes a 24 megapixel camera file open in a couple of seconds, a plain decoder spends many seconds turning every block into pixels.
 #include <math.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
+#include <errno.h>
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "jpeg_fast.h"
@@ -262,6 +264,7 @@ typedef struct {
     const struct fast *F;   // tables for the quick way through blocks that are only skipped, NULL when there was no room for them
     int16_t coef[64];
     uint8_t blk[3][4][64];   // the blocks of one MCU, n by n samples each, by component
+    volatile int *stop;   // when this flag goes up the decode stops at the next row, NULL for none
 } ctx_t;
 static inline void store_px(ctx_t *x, size_t i, int r, int g, int b) {
     if (x->out8) { x->out8[i * 3] = clamp8(r); x->out8[i * 3 + 1] = clamp8(g); x->out8[i * 3 + 2] = clamp8(b); }
@@ -590,15 +593,22 @@ static void do_mcu(ctx_t *x, int mx, int my, int mcu) {
 
 static volatile int cancel_flag;   // set when the program is leaving, so decoding for later stops at the next row
 void jf_cancel(bool on) { cancel_flag = on; }
-static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out, uint8_t *out8) {
+static volatile int *fg_flag;
+void jf_set_fg_flag(volatile int *flag) { fg_flag = flag; }
+#define STOP(x) (cancel_flag || ((x)->stop && *(x)->stop))
+static char fail_why[80] = "";
+const char *jf_last_fail(void) { return fail_why; }
+static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out, uint8_t *out8, volatile int *stop) {
     if (!cos_ready) cos_init();
-    if (den != 1 && den != 2 && den != 4 && den != 8) return false;
+    fail_why[0] = 0;
+    if (den != 1 && den != 2 && den != 4 && den != 8) { snprintf(fail_why, sizeof fail_why, "bad size step %d", den); return false; }
     ctx_t *x = heap_caps_calloc(1, sizeof *x, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!x) x = heap_caps_calloc(1, sizeof *x, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!x) return false;
+    if (!x) { snprintf(fail_why, sizeof fail_why, "no memory for decoder state"); return false; }
     fast_t *F = heap_caps_malloc(sizeof *F, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);   // without room for it the slower way is used
     if (F) fast_build(F, j);
     x->F = F;
+    x->stop = stop;
     x->j = j; x->den = den; x->n = 8 / den; x->mw = 8 * j->hmax; x->mh = 8 * j->vmax; x->mow = x->mw / den; x->moh = x->mh / den;
     x->ow = rw / den; x->oh = rh / den; x->x0 = x0; x->y0 = y0; x->out = out; x->out8 = out8; x->x0d = x0 / den; x->y0d = y0 / den;
     x->mx0 = x0 / x->mw; x->mx1 = (x0 + rw - 1) / x->mw; x->my0 = y0 / x->mh;
@@ -607,10 +617,10 @@ static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, u
     if (my1 >= j->mcuy) my1 = j->mcuy - 1;
     memset(out8 ? (void *)out8 : (void *)out, 0, (size_t)x->ow * x->oh * (out8 ? 3 : 2));
     j->f = fopen(j->path, "rb");
-    if (!j->f) { free(F); free(x); return false; }
+    if (!j->f) { snprintf(fail_why, sizeof fail_why, "card file did not open, errno %d", errno); free(F); free(x); return false; }
     j->buf = heap_caps_malloc(JBUF, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!j->buf) j->buf = heap_caps_malloc(JBUF, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!j->buf) { fclose(j->f); j->f = NULL; free(F); free(x); return false; }
+    if (!j->buf) { snprintf(fail_why, sizeof fail_why, "no memory for the read buffer"); fclose(j->f); j->f = NULL; free(F); free(x); return false; }
     j->io_us = 0;
     setvbuf(j->f, NULL, _IONBF, 0);   // it has its own buffer
     // the index is made on a pass that starts at the beginning and reaches every MCU
@@ -627,7 +637,7 @@ static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, u
             int cc = x->mx0 / CK_STEP;
             if (!ck_load(j, my, cc, x->pred)) { use_index = false; break; }
             int mx = cc * CK_STEP;
-            if (cancel_flag) { ok = false; break; }
+            if (STOP(x)) { ok = false; snprintf(fail_why, sizeof fail_why, "stopped for the picture on screen"); break; }
             for (; mx <= x->mx1; mx++) do_mcu(x, mx, my, my * j->mcux + mx);
         }
     }
@@ -637,7 +647,7 @@ static bool jf_region_locked(jf_t *j, int den, int x0, int y0, int rw, int rh, u
         x->pred[0] = x->pred[1] = x->pred[2] = 0;
         int mcu = 0;
         for (int my = 0; my <= my1 && ok; my++) for (int mx = 0; mx < j->mcux; mx++, mcu++) {
-            if (cancel_flag) { ok = false; break; }
+            if (STOP(x)) { ok = false; snprintf(fail_why, sizeof fail_why, "stopped for the picture on screen"); break; }
             if (whole && j->ck && mx % CK_STEP == 0) ck_save(j, my, mx, x->pred);
             do_mcu(x, mx, my, mcu);
         }
@@ -653,13 +663,22 @@ int jf_io_ms(const jf_t *j) { return (int)(j->io_us / 1000); }
 // The decoder keeps its buffer and file in the one structure, so two tasks must not use it at the same moment.
 bool jf_region(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) {
     while (__atomic_exchange_n(&j->busy, 1, __ATOMIC_ACQUIRE)) JF_PAUSE();
-    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, out, NULL);
+    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, out, NULL, NULL);
+    __atomic_store_n(&j->busy, 0, __ATOMIC_RELEASE);
+    return ok;
+}
+// The same with a flag that stops it at the next row, for work the person must never wait for.
+bool jf_region_bg(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out) { return jf_region_stop(j, den, x0, y0, rw, rh, out, fg_flag); }   // for another picture: stops when the picture on screen needs a decoder
+//
+bool jf_region_stop(jf_t *j, int den, int x0, int y0, int rw, int rh, uint16_t *out, volatile int *stop) {
+    while (__atomic_exchange_n(&j->busy, 1, __ATOMIC_ACQUIRE)) { if (stop && *stop) return false; JF_PAUSE(); }
+    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, out, NULL, stop);
     __atomic_store_n(&j->busy, 0, __ATOMIC_RELEASE);
     return ok;
 }
 bool jf_region_rgb(jf_t *j, int den, int x0, int y0, int rw, int rh, uint8_t *out) {   // the same with 24 bit pixels, three bytes each
     while (__atomic_exchange_n(&j->busy, 1, __ATOMIC_ACQUIRE)) JF_PAUSE();
-    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, NULL, out);
+    bool ok = jf_region_locked(j, den, x0, y0, rw, rh, NULL, out, NULL);
     __atomic_store_n(&j->busy, 0, __ATOMIC_RELEASE);
     return ok;
 }

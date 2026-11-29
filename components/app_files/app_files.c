@@ -230,6 +230,11 @@ static void write_copy_script(void) {   // for a Mac: a double click copies this
     if (f) { fwrite(MAC_SCRIPT, 1, sizeof MAC_SCRIPT - 1, f); fclose(f); }
 }
 static popup_t pop;   // the menu of the file list
+static void size_text(size_t b, bool complete, char *out, size_t cap) {
+    if (b >= 1024 * 1024) snprintf(out, cap, "%.1f MB%s", b / 1048576.0, complete ? "" : "+");
+    else snprintf(out, cap, "%u KB%s", (unsigned)((b + 1023) / 1024), complete ? "" : "+");
+}
+static char cache_label[60];
 #define POP_BACK 1000
 static void popup_open_list(void) {   // every key of the list that the line at the bottom has no room for
     memset(&pop, 0, sizeof pop);
@@ -251,6 +256,14 @@ static void popup_open_list(void) {   // every key of the list that the line at 
     pop.items[n++] = (popup_item_t){"n", "New folder", 'n'};
     pop.items[n++] = (popup_item_t){"c", "Camera folder", 'c'};
     pop.items[n++] = (popup_item_t){"e", "Eject card", 'e'};
+    {   // the picture cache: how big it is, and a way to take it away
+        bool full;
+        size_t cb = imgview_cache_bytes(&full);
+        char sz[24];
+        size_text(cb, full, sz, sizeof sz);
+        snprintf(cache_label, sizeof cache_label, "Purge picture cache (%s)", sz);
+        pop.items[n++] = (popup_item_t){"u", cache_label, 'u'};
+    }
     pop.items[n++] = (popup_item_t){"GUI", "Back", POP_BACK};
     pop.n = n;
     state = ST_POPUP;
@@ -668,6 +681,13 @@ static void draw_screen(void) {
         else snprintf(b, sizeof b, "%.200s  (%ld KB)", x->name, (x->size + 1023) / 1024);
         put(1 + i, ICON_COLS, b, 0);
         bool picked = btop + i == bsel && state != ST_POPUP;
+        if (x->heart) {   // hearted pictures show a heart after the size, red unless the row is the selected one
+            int hc = ICON_COLS + (int)strlen(b) + 1;
+            if (hc >= TC) hc = TC - 1;
+            terminal_cell_t *hcell = &scr[(1 + i) * cols + hc];
+            hcell->cp = 0x2665; hcell->attrs = ATTR_BOLD;
+            if (!picked) hcell->fg_color = RGB565(255, 64, 96);
+        }
         if (picked) rowattr(1 + i, ATTR_REVERSE);
         app_icon_put(scr, cols, rows, 1 + i, 1, ic, picked ? ATTR_REVERSE : 0);
     }
@@ -685,6 +705,7 @@ static void draw(void) {
 
 // ---------- keys ----------
 static void to_loader(void) {
+    display_busy_mark();   // first thing, so the press is answered at once
     esp_ota_set_boot_partition(esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL));
     esp_restart();
 }
@@ -730,6 +751,14 @@ static void key_list(uint16_t code) {
         quit_app = APP_BACK;   // the reader shows it and comes back here when it is closed
     }
     else if (code == HID_ENTER && nents) msg_show("%s is not a kind of file this can open.", ents[bsel].name);
+    else if (c == 'u') {   // takes away the quick copies and thumbnails, they are made again when pictures are looked at
+        size_t freed = 0;
+        int cnt = imgview_cache_purge(&freed);
+        char sz[24], m[80];
+        size_text(freed, true, sz, sizeof sz);
+        snprintf(m, sizeof m, "Picture cache purged, %d files and %s freed.", cnt, sz);
+        msg_show("%s", m);
+    }
     else if (c == 'e') { ejected = true; sdcard_unmount(); nc_sel = 0; state = ST_NOCARD; }   // lets go of the card so it can be taken out safely
     else if (code == HID_ESC || code == HID_BACKSPACE) go_up();
     else if (c == 'd' && nents) {

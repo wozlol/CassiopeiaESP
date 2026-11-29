@@ -84,6 +84,8 @@ void display_power_off(void);
 // Pictures and video. display_raw(true) stops the text drawing, display_draw_pixels paints a rectangle from panel ordered RGB565 (bytes swapped),
 // display_raw(false) brings the text back. The screen is 480 wide and 320 high.
 void display_raw(bool on);
+// A tiny hourglass in the lower left corner, painted at once over whatever is showing. For a jump that takes a moment, such as going back to the loader.
+void display_busy_mark(void);
 void display_draw_pixels(int x, int y, int w, int h, const uint16_t *pixels);
 
 // Scroll bar on the right edge for lists and text. pos is the first visible line, visible the lines on screen, total all lines.

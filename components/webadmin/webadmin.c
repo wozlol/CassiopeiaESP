@@ -709,11 +709,11 @@ static void supervisor(void *arg) {
                 bool secure = tls_fd >= 0 && FD_ISSET(tls_fd, &rf);
                 int c = accept(secure ? tls_fd : listen_fd, NULL, NULL);
                 if (c >= 0) {
-                    if (conns >= 4 || (secure && tls_conns >= 4) || c >= TLS_MAX) { close(c); }
+                    if (conns >= 4 || (secure && tls_conns >= 4) || c >= TLS_MAX) { ESP_LOGW(TAG, "request dropped, %d connections open, socket %d", conns, c); close(c); }
                     else {
                         conns++;
                         if (secure) tls_conns++;
-                        if (xTaskCreate(conn_task, "webconn", secure ? 16384 : 10240, (void *)(intptr_t)(c | (secure ? 0x10000 : 0)), 4, NULL) != pdPASS) { conns--; if (secure) tls_conns--; close(c); }
+                        if (xTaskCreate(conn_task, "webconn", secure ? 16384 : 10240, (void *)(intptr_t)(c | (secure ? 0x10000 : 0)), 4, NULL) != pdPASS) { ESP_LOGW(TAG, "request dropped, no memory for its task, largest free block %u", (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)); conns--; if (secure) tls_conns--; close(c); }
                     }
                 }
             }

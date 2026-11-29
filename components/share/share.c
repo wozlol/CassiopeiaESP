@@ -13,8 +13,9 @@ static const char *TAG = "share";
 #ifndef ROOT
 #define ROOT "/sdcard"
 #endif
-static char names[SHARE_MAX][96];
-static long sizes[SHARE_MAX];
+// The list lives in the extra RAM and is made the first time sharing scans, about 40 KB that the fast internal RAM keeps free the rest of the time.
+static char (*names)[96];
+static long *sizes;
 static int count;
 static volatile bool active;
 bool share_active(void) { return active; }
@@ -50,7 +51,12 @@ static void scan_dir(const char *dir, const char *rel, int depth) {
     if (d) closedir(d);
     free(b);
 }
-int share_scan(void) { count = 0; scan_dir(ROOT, "", 0); ESP_LOGI(TAG, "%d hearted pictures", count); return count; }
+int share_scan(void) {
+    count = 0;
+    if (!names) names = heap_caps_calloc(SHARE_MAX, sizeof *names, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!sizes) sizes = heap_caps_calloc(SHARE_MAX, sizeof *sizes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!names || !sizes) { ESP_LOGE(TAG, "no memory for the picture list"); return 0; }
+    scan_dir(ROOT, "", 0); ESP_LOGI(TAG, "%d hearted pictures", count); return count; }
 const char *share_name(int i) { return i >= 0 && i < count ? names[i] : ""; }
 long share_size(int i) { return i >= 0 && i < count ? sizes[i] : 0; }
 int share_find(const char *rel) { for (int i = 0; i < count; i++) if (!strcmp(names[i], rel)) return i; return -1; }

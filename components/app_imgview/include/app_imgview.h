@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "touch.h"
 // The shared picture viewer, for the reader, the media viewer and the file manager.
 // It opens JPEG and PNG pictures. It starts showing the whole picture. Each Enter zooms in one step: first to fill the screen width or height,
@@ -45,3 +46,6 @@ bool imgview_animating(void);   // an animated GIF is playing
 void imgview_set_quiet(bool q);   // true: no Loading note and no other note is drawn on the picture, for changes made by the slide show
 void imgview_scan_dir(const char *dir, const char *current);   // the folder being looked at, so quick copies can be made for its other pictures while nothing else is going on
 void imgview_scan_start(const char *dir, const char *current);   // begin making quick copies for this folder at once
+// The size of the quick copies and thumbnails kept on the card, and a way to take them all away. complete is false when counting was cut short.
+size_t imgview_cache_bytes(bool *complete);
+int imgview_cache_purge(size_t *freed);   // returns how many files were removed
