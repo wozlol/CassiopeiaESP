@@ -799,6 +799,7 @@ static const char *away_for_sessions(void) {
     static char resolved[24];
     return tunnel_resolve(pc.away, resolved, sizeof resolved) ? resolved : NULL;   // a Tailscale name is looked up in the list of your devices
 }
+static void away_prepare(const char *ip) { tunnel_wake(ip, 8000); }   // the tunnel to that computer must be up before the connect, up to 8 seconds
 static void ts_item(int i, char *out, size_t cap) {
     if (i == T_ON) snprintf(out, cap, " Tailscale        < %s >", tunnel_enabled() ? "On" : "Off");
     else if (i == T_KEY) snprintf(out, cap, " Join with a key from the Tailscale admin page");
@@ -1977,6 +1978,7 @@ void ui_init(const ui_callbacks_t *callbacks, int *cols, int *rows) {
     webadmin_start();
     ts_use_away = settings_get("tsaway", 1) != 0;
     sess_set_away_provider(away_for_sessions);
+    sess_set_away_prepare(away_prepare);
     pc_slot = settings_get("pcact", 0);
     if (pc_slot < 0 || pc_slot >= ID_MAX_COMPUTERS) pc_slot = 0;
     id_computer_set_slot(pc_slot);

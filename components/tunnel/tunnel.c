@@ -115,6 +115,27 @@ bool tunnel_resolve(const char *name, char *out, size_t cap) {
     return true;
 }
 
+bool tunnel_wake(const char *ip_text, uint32_t timeout_ms) {
+    if (!ml || st != TUN_CONNECTED || !ip_text) return false;
+    uint32_t ip = microlink_parse_ip(ip_text);
+    if (!ip) return false;
+    microlink_udp_socket_t *u = microlink_udp_create(ml, 0);   // this also asks every computer in the tailnet to expect us
+    if (!u) { ESP_LOGW(TAG, "wake: no UDP socket"); return false; }
+    bool up = false;
+    const uint8_t b = 0;
+    uint32_t waited = 0;
+    for (;;) {
+        // A send to port 9 (discard) works only once the tunnel is up, and a failed send asks MicroLink to start the handshake again.
+        if (microlink_udp_send(u, ip, 9, &b, 1) == ESP_OK) { up = true; break; }
+        if (waited >= timeout_ms) break;
+        vTaskDelay(pdMS_TO_TICKS(400));
+        waited += 400;
+    }
+    microlink_udp_close(u);
+    ESP_LOGI(TAG, "wake %s: %s after %u ms", ip_text, up ? "tunnel up" : "no tunnel", (unsigned)waited);
+    return up;
+}
+
 void tunnel_forget(void) {
     if (started && ml) { microlink_stop(ml); microlink_destroy(ml); ml = NULL; started = false; }
     microlink_factory_reset();

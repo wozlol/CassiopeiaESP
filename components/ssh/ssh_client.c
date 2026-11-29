@@ -586,10 +586,11 @@ esp_err_t ssh_client_connect(const ssh_config_t *config)
     /* The first address gets first_timeout_ms. If it does not answer and an alternative is set, the alternative is
      * tried with the normal timeout, and s_used_alt says so. */
     s_used_alt = false;
-    const char *tries[2] = { config->host, (config->alt_host && config->alt_host[0]) ? config->alt_host : NULL };
+    const char *tries[3] = { config->host, (config->alt_host && config->alt_host[0]) ? config->alt_host : NULL, NULL };   // the last NULL ends the list, tries[t + 1] below reads it at t = 1
     esp_err_t crc = ESP_FAIL;
     for (int t = 0; t < 2 && tries[t]; t++) {
         struct addrinfo *res = NULL;
+        if (t == 1 && config->before_alt) config->before_alt(tries[1]);
         ESP_LOGI(TAG, "Resolving %s:%s", tries[t], port_str);
         if (getaddrinfo(tries[t], port_str, &hints, &res) != 0 || res == NULL) {
             ESP_LOGE(TAG, "getaddrinfo failed for %s", tries[t]);
