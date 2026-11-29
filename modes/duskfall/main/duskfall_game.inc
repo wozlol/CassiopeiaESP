@@ -5,7 +5,7 @@ static void game_over(void);
 static void start_clear(bool bomb);
 
 static float fall_interval(void) {
-    float iv = 1.15f * powf(0.88f, (float)(level - 1));
+    float iv = 1.15f * powf(SPEED_STEP[speed_idx], (float)(level - 1));
     return iv < 0.3f ? 0.3f : iv;
 }
 static void layout(void) {
@@ -287,8 +287,9 @@ static void finish_flash(void) {
 static void menu_change(int d) {
     if (menu_sel == 1) { bw_next += d; if (bw_next > MAXW) bw_next = MINW; if (bw_next < MINW) bw_next = MAXW; settings_set("df_w", bw_next); }
     else if (menu_sel == 2) { word_idx = (word_idx + 4 + d) % 4; settings_set("df_wl", word_idx); }
+    else if (menu_sel == 3) { speed_idx = (speed_idx + 4 + d) % 4; settings_set("df_sp", speed_idx); }
 }
-#define MENU_N 5
+#define MENU_N 6
 static void open_menu(int from) { menu_from = from; state = ST_MENU; menu_sel = 0; }
 
 static void game_key(int code, bool down) {
@@ -300,12 +301,13 @@ static void game_key(int code, bool down) {
     }
     switch (state) {
         case ST_TITLE:
-            if (code == K_UP) menu_sel = (menu_sel + 2) % 3;
-            else if (code == K_DOWN) menu_sel = (menu_sel + 1) % 3;
+            if (code == K_UP) menu_sel = (menu_sel + 3) % 4;
+            else if (code == K_DOWN) menu_sel = (menu_sel + 1) % 4;
             else if (code == K_LEFT || code == K_RIGHT) {
                 int d = code == K_RIGHT ? 1 : -1;
                 if (menu_sel == 0) { bw_next += d; if (bw_next > MAXW) bw_next = MINW; if (bw_next < MINW) bw_next = MAXW; settings_set("df_w", bw_next); }
                 else if (menu_sel == 1) { word_idx = (word_idx + 4 + d) % 4; settings_set("df_wl", word_idx); }
+                else if (menu_sel == 2) { speed_idx = (speed_idx + 4 + d) % 4; settings_set("df_sp", speed_idx); }
             } else if (code == K_ENTER || code == K_SPACE) game_reset();
             else if (code == K_ESC) platform_exit();
             break;
@@ -341,8 +343,8 @@ static void game_key(int code, bool down) {
             else if (code == K_ESC || code == K_SPACE) state = menu_from;
             else if (code == K_ENTER) {
                 if (menu_sel == 0) state = menu_from;
-                else if (menu_sel == 3) game_reset();
-                else if (menu_sel == 4) platform_exit();
+                else if (menu_sel == 4) game_reset();
+                else if (menu_sel == 5) platform_exit();
                 else menu_change(1);
             }
             break;
@@ -414,7 +416,7 @@ static void game_update(float dt) {
 // Copies what the picture needs. Called with the lock held.
 static void snap_take(void) {
     S.state = state; S.phase = phase; S.bw = bw; S.bx0 = bx0; S.by0 = by0; S.bx1 = bx1; S.by1 = by1;
-    S.level = level; S.lines_total = lines_total; S.words_total = words_total; S.word_idx = word_idx;
+    S.level = level; S.lines_total = lines_total; S.words_total = words_total; S.word_idx = word_idx; S.speed_idx = speed_idx;
     S.menu_sel = menu_sel; S.menu_from = menu_from; S.bw_next = bw_next; S.banner_pts = banner_pts;
     S.score = score; S.hiscore = hiscore;
     memcpy(S.board, board, sizeof board);

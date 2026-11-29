@@ -305,6 +305,9 @@ static int bw = 4;                        // board width in cells, 4 to 14
 static int bw_next = 4;                   // chosen in the menu, used by the next game
 static int word_idx = 2;                  // 0 off, then 3, 4 and 5 letters or more
 static const int WORD_MIN[4] = {0, 3, 4, 5};
+static int speed_idx = 2;                 // how much the fall speeds up each level: 0 not at all, 1 gentle, 2 normal, 3 fast
+static const float SPEED_STEP[4] = {1.0f, 0.94f, 0.88f, 0.80f};
+static const char *SPEED_NAME[4] = {"Off", "Gentle", "Normal", "Fast"};
 static int menu_sel, menu_from;
 static Cell board[BROWS][MAXW];
 static bool mark[BROWS][MAXW];
@@ -814,8 +817,8 @@ static void sim_effects(float dt) {
         w->y += w->vy * dt; w->x += w->vx * dt;
         if (wx_kind != 2) w->x += sinf(w->age * 1.3f + w->ph) * 14 * dt;
     }
-    // the sky, slowly: a full day takes about twenty five minutes, and a new land does not reset it
-    hours += dt * (24.0f / 1500.0f);
+    // the sky, slowly: a full day takes five minutes, and a new land does not reset it
+    hours += dt * (24.0f / 300.0f);
     if (hours >= 24) hours -= 24;
     moon_u += dt / 900.0f;
     if (moon_u > 1.12f) moon_u = -0.25f;
@@ -842,7 +845,7 @@ static void sim_effects(float dt) {
 
 // What the picture needs from the rules, copied once a frame so the rules never wait for the drawing.
 typedef struct {
-    int state, phase, bw, bx0, by0, bx1, by1, level, lines_total, words_total, word_idx, menu_sel, menu_from, bw_next, banner_pts, ghost_y;
+    int state, phase, bw, bx0, by0, bx1, by1, level, lines_total, words_total, word_idx, speed_idx, menu_sel, menu_from, bw_next, banner_pts, ghost_y;
     int32_t score, hiscore;
     Cell board[BROWS][MAXW];
     Piece cur, nextq[3];

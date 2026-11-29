@@ -73,6 +73,7 @@ void app_main(void) {
     bw_next = settings_get("df_w", 4); if (bw_next < MINW || bw_next > MAXW) bw_next = 4;
     bw = bw_next;
     word_idx = settings_get("df_wl", 2); if (word_idx < 0 || word_idx > 3) word_idx = 2;
+    speed_idx = settings_get("df_sp", 2); if (speed_idx < 0 || speed_idx > 3) speed_idx = 2;
     hiscore = settings_get("df_hi", 0);
     layout();
     moon_phase = frand();
