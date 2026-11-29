@@ -231,7 +231,7 @@ static const uint16_t DEF_KEYS[A_COUNT][NSLOT] = {
     {K_UP, 0, 0}, {K_DOWN, 0, 0}, {K_LEFT, 0, 0}, {K_RIGHT, 0, 0},
     {K_A, K_SLASH, 0}, {K_D, K_CAPS, 0},
     {K_W, K_BSLASH, K_TAB}, {K_S, K_APOS, A11_HID_LEFT_SHIFT}, {K_Z, K_BKSP, 0},
-    {K_B, 0, 0}, {K_SPACE, K_ENTER, 0}, {K_F, 0, 0}, {K_P, 0, 0}, {K_C, 0, 0}};
+    {K_B, A11_HID_LEFT_CTRL, 0}, {K_SPACE, K_ENTER, 0}, {K_F, 0, 0}, {K_P, 0, 0}, {K_C, 0, 0}};
 static uint16_t bind[A_COUNT][NSLOT];
 static int kb_sel, kb_slot;
 static bool kb_wait;
