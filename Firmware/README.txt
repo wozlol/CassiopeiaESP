@@ -1,7 +1,7 @@
 CassiopeiaESP firmware, TEST BUILD.
 
 What this is: the loader and three programs for the ESP32-S3 board in the Casio A-11 handheld, with the bootloader and the partition table. Mode 1 is the terminal with the web admin page, the Library is the reader, media viewer and file manager, Asciiroids III is a 3D text space game.
-Version 0.5.68, tag v0.5.68. loader.bin, mode1.bin, library.bin and asciiroids-iii.bin are all from 0.5.68. bootloader.bin and partition-table.bin are unchanged from the earlier build a363d23.
+Version 0.5.69, tag v0.5.69. asciiroids-iii.bin is from 0.5.69. loader.bin, mode1.bin and library.bin are from 0.5.68. bootloader.bin and partition-table.bin are unchanged from the earlier build a363d23.
 Tested: NOT fully tested on hardware. Seen working: Mode 1 starts, the web page answers over the home Wi-Fi by its number and takes uploads to the SD card with no code. Built but not yet seen working on hardware: the Library program, the picture zoom in Media and Files, the status line, the version number display, the Files screens, wozlol.local, installing a program from the web page, the Tailscale name, the Ask for a code switch, the restart between Mode 1 and the Library. Asciiroids III is built and its game logic ran on a computer with stand-in hardware, it has not run on the handheld. Treat them as test builds.
 
 How to flash, from this folder, with the USB cable plugged in. Find your port first, on a Mac it looks like /dev/cu.usbmodem1101.

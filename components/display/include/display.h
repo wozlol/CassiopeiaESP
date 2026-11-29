@@ -95,3 +95,6 @@ int display_scrollbar_width(void);
 // The text buffer now on screen, so it can be put back after a temporary screen. False when none is set.
 bool display_get_text_buffer(const terminal_cell_t **buf, int *cols, int *rows);
 bool display_is_raw(void);   // a picture or video is being painted, the text grid is not drawn
+
+// For finding a stalled screen task: its step (1 sleeping, 2 waiting for the lock, 3 comparing cells, 4 waiting for a free buffer, 5 waiting for a send slot, 6 inside the panel send), how many sends the panel refused, and the last refusal code.
+void display_debug(uint8_t *stage, uint32_t *errs, int *last_err);

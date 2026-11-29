@@ -10,6 +10,7 @@
 #include "display.h"
 #include "esp_attr.h"
 #include "esp_freertos_hooks.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -211,14 +212,14 @@ static bool autofire, boosting;
 static float flash, shake, gem_timer, play_time;
 static char msg[40];
 static char start_why[40];   // why the cyberdeck last started, shown on the title screen
-static char start_why2[64];  // after a crash, which parts had stopped running, see the crash recorder below
+static char start_why2[64], start_why3[64];  // after a crash, which parts had stopped running, see the crash recorder below
 
 // ---------- crash recorder
 // A small task writes, every 250 ms, how long ago each part last made progress into memory that survives a watchdog restart.
 // After a crash the title screen shows it: the game loop, the screen task and the idle task of each core.
 static volatile uint32_t loop_count, idle_count[2];
 static volatile uint8_t loop_stage;   // 1 keys, 2 update, 3 render, 4 draw to screen, 5 waiting
-static RTC_NOINIT_ATTR struct { uint32_t magic; uint16_t loop_ms, disp_ms, idle0_ms, idle1_ms; uint8_t stage, state; uint16_t speed; } rec;
+static RTC_NOINIT_ATTR struct { uint32_t magic; uint16_t loop_ms, disp_ms, idle0_ms, idle1_ms; uint8_t stage, state, dstage; uint16_t speed, derrs, heap_k, heapmin_k; int16_t derr; } rec;
 #define REC_MAGIC 0x41534349u
 static bool idle_hook0(void) { idle_count[0]++; return true; }
 static bool idle_hook1(void) { idle_count[1]++; return true; }
@@ -241,6 +242,11 @@ static void monitor_task(void *arg) {
         rec.stage = loop_stage; rec.state = (uint8_t)state;
         float sp = sqrtf(dot3(ship.v, ship.v));
         rec.speed = (uint16_t)(sp > 60000 ? 60000 : sp);
+        uint8_t ds; uint32_t de; int dl;
+        display_debug(&ds, &de, &dl);
+        rec.dstage = ds; rec.derrs = (uint16_t)(de > 65000 ? 65000 : de); rec.derr = (int16_t)dl;
+        rec.heap_k = (uint16_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+        rec.heapmin_k = (uint16_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024);
         rec.magic = REC_MAGIC;
     }
 }
@@ -705,6 +711,7 @@ static void render_overlay(void) {
         put_text(cx - 8, top + 12, "ENTER to launch", gold);
         put_text(cx - (int)strlen(start_why) / 2, top + 14, start_why, COL(H_STAR, 3));
         if (start_why2[0]) put_text(cx - (int)strlen(start_why2) / 2, top + 15, start_why2, COL(H_STAR, 3));
+        if (start_why3[0]) put_text(cx - (int)strlen(start_why3) / 2, top + 16, start_why3, COL(H_STAR, 3));
     } else if (state == ST_PAUSE) {
         put_text(cx - 3, rows / 2, "PAUSED", gold);
         put_text(cx - 9, rows / 2 + 1, "P or ENTER resumes", hud);
@@ -919,7 +926,8 @@ void app_main(void) {
     bool crashed = why == ESP_RST_PANIC || why == ESP_RST_BROWNOUT || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
     if (crashed && rec.magic == REC_MAGIC) {
         snprintf(start_why2, sizeof start_why2, "Stalled: loop %.1f screen %.1f idle %.1f/%.1f s stage %d", rec.loop_ms / 1000.0f, rec.disp_ms / 1000.0f, rec.idle0_ms / 1000.0f, rec.idle1_ms / 1000.0f, rec.stage);
-        ESP_LOGW(TAG, "before the crash: %s, stage %d, state %d, speed %d", start_why2, rec.stage, rec.state, rec.speed);
+        snprintf(start_why3, sizeof start_why3, "Screen step %d, refused %u (%d), heap %uK min %uK", rec.dstage, rec.derrs, rec.derr, rec.heap_k, rec.heapmin_k);
+        ESP_LOGW(TAG, "before the crash: %s | %s | state %d, speed %d", start_why2, start_why3, rec.state, rec.speed);
     }
     rec.magic = 0;
     launcher_guard_start();
