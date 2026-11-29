@@ -445,7 +445,7 @@ static void draw_board_band(float t) {
         const Shape *s = &shapes[cur.shape];
         float frac = S.grounded ? 0 : clampf(S.fall_t / S.fall_iv, 0, 0.98f);
         int sx = (int)S.slide_x, wh = (int)(S.rot_flash * 10);
-        if (S.ghost_y > cur.py) for (int i = 0; i < s->n; i++) draw_outline(bx0 + (cur.px + s->c[cur.rot][i].x) * CELL, by0 + (S.ghost_y + s->c[cur.rot][i].y) * CELL, cur.hue, 10);
+        if (S.optv[O_GHOST] && S.ghost_y > cur.py) for (int i = 0; i < s->n; i++) draw_outline(bx0 + (cur.px + s->c[cur.rot][i].x) * CELL, by0 + (S.ghost_y + s->c[cur.rot][i].y) * CELL, cur.hue, 10);
         for (int i = 0; i < s->n; i++) {
             int px = bx0 + (cur.px + s->c[cur.rot][i].x) * CELL + sx, py = by0 + (int)((cur.py + s->c[cur.rot][i].y + frac) * CELL);
             if (cur.bomb) draw_bomb(px, py, t, 32); else draw_block(px, py, cur.hue, cur.letters[i], wh, 32);
@@ -551,6 +551,41 @@ static void draw_hud_band(void) {
     }
 }
 
+// One row of a list: its name and, for a setting, its value with arrows when it is the chosen row.
+static void list_row(int cx, int y, int i, int sel, bool game_menu) {
+    bool on = i == sel;
+    uint16_t col = on ? rgb(255, 238, 196) : rgb(190, 200, 226);
+    int opt = game_menu ? i - 1 : i;           // which setting this row is, or out of range for a button
+    const char *label = NULL;
+    if (opt >= 0 && opt < NOPT) label = OPTS[opt].label;
+    else if (game_menu) label = i == 0 ? "Resume" : i == NOPT + 1 ? "New game" : "Mode 1";
+    else label = "Play";
+    bool dim = game_menu && i == 0 && menu_from == ST_OVER;
+    if (!(opt >= 0 && opt < NOPT)) {   // a button
+        draw_text_center_sh(F_M, cx, y, label, col, dim ? 14 : 32);
+        if (on && !dim) { draw_text_sh(F_M, cx - text_w(F_M, label) / 2 - 22, y, ">", col, 32); draw_text_sh(F_M, cx + text_w(F_M, label) / 2 + 14, y, "<", col, 32); }
+        return;
+    }
+    draw_text_sh(F_M, cx - 118, y, label, col, 32);
+    const OptDef *o = &OPTS[opt];
+    char v[24];
+    int val = S.optv[opt];
+    if (o->names) snprintf(v, sizeof v, "%s", o->names[val - o->lo]); else snprintf(v, sizeof v, "%d", val);
+    draw_text_center_sh(F_M, cx + 62, y, v, col, 32);
+    if (on) { draw_text_sh(F_M, cx - 6, y, "<", col, 32); draw_text_sh(F_M, cx + 122, y, ">", col, 32); }
+    if (opt == O_WIDTH && game_menu && S.bw_next != bw) draw_text_sh(F_S, cx - 118, y + 14, "next game", rgb(160, 172, 200), 22);
+}
+// A list that scrolls: the chosen row stays on screen, and arrows show there is more above or below.
+static void list_draw(int cx, int y0, int vis, int step, int n, int sel, bool game_menu) {
+    int top = sel - vis / 2;
+    if (top > n - vis) top = n - vis;
+    if (top < 0) top = 0;
+    for (int r = 0; r < vis && top + r < n; r++) list_row(cx, y0 + r * step, top + r, sel, game_menu);
+    uint16_t dm = rgb(190, 200, 226);
+    if (top > 0) draw_text_sh(F_S, cx + 128, y0 - 6, "^", dm, 28);
+    if (top + vis < n) draw_text_sh(F_S, cx + 128, y0 + (vis - 1) * step + 10, "v", dm, 28);
+}
+
 static void draw_title_band(float t) {
     int cx = SW / 2;
     fabric_rect(cx - 160, 14, cx + 160, 258, fab_panel, 31, 24, true);
@@ -561,25 +596,7 @@ static void draw_title_band(float t) {
         draw_glyph(F_L, title[i], cx - 8 * 20 / 2 + i * 20 + 2, 38, rgb((int)(255 * b), (int)(226 * b), (int)(168 * b)), 32);
     }
     draw_text_center_sh(F_S, cx, 78, "letters fall at dusk", rgb(196, 206, 232), 28);
-    int y = 100;
-    static const char *LAB[3] = {"Width", "Words", "Speed"};
-    for (int i = 0; i < 3; i++) {
-        bool sel = menu_sel == i;
-        uint16_t col = sel ? rgb(255, 238, 196) : rgb(190, 200, 226);
-        draw_text_sh(F_M, cx - 110, y, LAB[i], col, 32);
-        char v[24];
-        if (i == 0) snprintf(v, sizeof v, "%d", S.bw_next);
-        else if (i == 1) { if (WORD_MIN[word_idx] == 0) snprintf(v, sizeof v, "Off"); else snprintf(v, sizeof v, "%d letters+", WORD_MIN[word_idx]); }
-        else snprintf(v, sizeof v, "%s", SPEED_NAME[speed_idx]);
-        if (sel) { draw_text_sh(F_M, cx + 4, y, "<", col, 32); draw_text_sh(F_M, cx + 118, y, ">", col, 32); }
-        draw_text_center_sh(F_M, cx + 61, y, v, col, 32);
-        if (i == 0) for (int k = 0; k < S.bw_next; k++) shade_rect(cx - 110 + k * 7 + (14 - S.bw_next) * 3, y + 20, 5, 5, rgb(200, 226, 255), sel ? 26 : 16);
-        y += 38;
-    }
-    bool sel = menu_sel == 3;
-    uint16_t pc = sel ? rgb(255, 238, 196) : rgb(190, 200, 226);
-    draw_text_center_sh(F_M, cx, y + 6, "Play", pc, 32);
-    if (sel) { draw_text_sh(F_M, cx - 44, y + 6, ">", pc, 32); draw_text_sh(F_M, cx + 36, y + 6, "<", pc, 32); }
+    list_draw(cx, 98, 6, 24, NOPT + 1, menu_sel, false);
     if (hiscore > 0) { char b[24]; snprintf(b, sizeof b, "best %ld", (long)hiscore); draw_text_center_sh(F_S, cx, 241, b, rgb(196, 206, 232), 26); }
 }
 
@@ -603,22 +620,7 @@ static void draw_overlay_band(float t) {
         fabric_rect(cx - 130, 50, cx + 130, 262, fab_panel, 31, 24, true);
         shade_rect(cx - 120, 60, 240, 192, rgb(2, 4, 12), 14);
         draw_text_center_sh(F_M, cx, 68, "GAME MENU", rgb(255, 226, 160), 32);
-        static const char *ITEM[6] = {"Resume", "Width", "Words", "Speed", "New game", "Mode 1"};
-        for (int i = 0; i < 6; i++) {
-            bool sel = menu_sel == i;
-            bool off = i == 0 && menu_from == ST_OVER;
-            uint16_t col = sel ? rgb(255, 238, 196) : rgb(190, 200, 226);
-            int y = 86 + i * 28;
-            draw_text_sh(F_M, cx - 100, y, ITEM[i], col, off ? 14 : 32);
-            char v[24];
-            v[0] = 0;
-            if (i == 1) snprintf(v, sizeof v, "%d", S.bw_next);
-            else if (i == 2) { if (WORD_MIN[word_idx]) snprintf(v, sizeof v, "%d+", WORD_MIN[word_idx]); else snprintf(v, sizeof v, "Off"); }
-            else if (i == 3) snprintf(v, sizeof v, "%s", SPEED_NAME[speed_idx]);
-            if (v[0]) draw_text_center_sh(F_M, cx + 64, y, v, col, 32);
-            if (i == 1 && S.bw_next != bw) draw_text_center_sh(F_S, cx + 64, y + 15, "next game", rgb(160, 172, 200), 26);
-            if (sel) { draw_text_sh(F_M, cx - 118, y, ">", col, 32); if (i >= 1 && i <= 3) { draw_text_sh(F_M, cx + 20, y, "<", col, 32); draw_text_sh(F_M, cx + 100, y, ">", col, 32); } }
-        }
+        list_draw(cx, 92, 6, 24, NOPT + 3, menu_sel, true);
     }
 }
 
@@ -738,7 +740,7 @@ static void board_rects(void) {
             gx0 = gx < gx0 ? gx : gx0; gy0 = gy < gy0 ? gy : gy0; gx1 = gx + CELL > gx1 ? gx + CELL : gx1; gy1 = gy + CELL > gy1 ? gy + CELL : gy1;
         }
         mark_rect(x0 - 3, y0 - 3, x1 + 4, y1 + 3);
-        if (S.ghost_y > cur.py) mark_rect(gx0, gy0, gx1, gy1);
+        if (S.optv[O_GHOST] && S.ghost_y > cur.py) mark_rect(gx0, gy0, gx1, gy1);
     }
     if (S.fx_l > 0.02f) mark_rect(bx0 - RB, by0 - 5, bx0, by1 + RB);
     if (S.fx_r > 0.02f) mark_rect(bx1, by0 - 5, bx1 + RB, by1 + RB);
@@ -754,7 +756,8 @@ static void render_frame(float t_anim) {
     for (const char *c = S.scene_name; *c; c++) hud = hud * 31u + (uint32_t)*c;
     hud += lvl_t > 0 ? 7777u : 0u;
     for (int n = 0; n < 3; n++) hud = hud * 33u + nextq[n].shape * 5u + nextq[n].rot * 3u + nextq[n].hue + nextq[n].letters[0] * 7u + nextq[n].letters[1] * 11u + nextq[n].letters[2] * 13u + nextq[n].bomb;
-    int msig = state == ST_MENU ? menu_sel * 1000 + S.bw_next * 10 + word_idx + speed_idx * 100 + 100000 * (menu_from + 1) : 0;
+    int msig = state == ST_MENU || state == ST_TITLE ? menu_sel * 1000 + 100000 * (menu_from + 1) : 0;
+    for (int i = 0; i < NOPT; i++) msig = msig * 7 + S.optv[i];
     qfade = scene_fade >= 0.999f ? 1.0f : floorf(scene_fade * 16.0f) / 16.0f;
     bool full = force_full || r_overflow || state != last_state || msig != last_menu_sig || bg_all_dirty || qfade != last_fade || quality != last_quality;
     last_fade = qfade; last_quality = quality;

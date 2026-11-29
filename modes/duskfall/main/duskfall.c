@@ -308,6 +308,27 @@ static const int WORD_MIN[4] = {0, 3, 4, 5};
 static int speed_idx = 2;                 // how much the fall speeds up each level: 0 not at all, 1 gentle, 2 normal, 3 fast
 static const float SPEED_STEP[4] = {1.0f, 0.94f, 0.88f, 0.80f};
 static const char *SPEED_NAME[4] = {"Off", "Gentle", "Normal", "Fast"};
+static int min_blocks = 1, max_blocks = 6;   // the smallest and the biggest piece that falls, in blocks
+static int bomb_idx = 2;                      // 0 none, 1 rare, 2 normal, 3 often
+static int spell_idx = 1;                     // pieces that arrive already spelling a word: 0 none, 1 sometimes, 2 often
+static int ghost_on = 1;                      // the landing hint
+// Every setting in one list, shown on the title screen and in the Esc menu.
+enum { O_WIDTH, O_WORDS, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, NOPT };
+static const char *const NM_WORDS[4] = {"Off", "3 letters+", "4 letters+", "5 letters+"};
+static const char *const NM_BOMBS[4] = {"None", "Rare", "Normal", "Often"};
+static const char *const NM_SPELL[3] = {"None", "Sometimes", "Often"};
+static const char *const NM_ONOFF[2] = {"Off", "On"};
+typedef struct { const char *label, *key; int *val; int lo, hi, def; const char *const *names; } OptDef;
+static const OptDef OPTS[NOPT] = {
+    {"Width", "df_w", &bw_next, 4, 14, 4, NULL},
+    {"Words", "df_wl", &word_idx, 0, 3, 2, NM_WORDS},
+    {"Speed", "df_sp", &speed_idx, 0, 3, 2, SPEED_NAME},
+    {"Min blocks", "df_mn", &min_blocks, 1, 6, 1, NULL},
+    {"Max blocks", "df_mx", &max_blocks, 1, 6, 6, NULL},
+    {"Bombs", "df_bo", &bomb_idx, 0, 3, 2, NM_BOMBS},
+    {"Spelled", "df_sw", &spell_idx, 0, 2, 1, NM_SPELL},
+    {"Landing hint", "df_gh", &ghost_on, 0, 1, 1, NM_ONOFF},
+};
 static int menu_sel, menu_from;
 static Cell board[BROWS][MAXW];
 static bool mark[BROWS][MAXW];
@@ -845,6 +866,7 @@ static void sim_effects(float dt) {
 
 // What the picture needs from the rules, copied once a frame so the rules never wait for the drawing.
 typedef struct {
+    int optv[NOPT];
     int state, phase, bw, bx0, by0, bx1, by1, level, lines_total, words_total, word_idx, speed_idx, menu_sel, menu_from, bw_next, banner_pts, ghost_y;
     int32_t score, hiscore;
     Cell board[BROWS][MAXW];

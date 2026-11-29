@@ -30,19 +30,23 @@ static bool is_line_shape(int shape, bool *horizontal) {
 static void make_piece(Piece *p) {
     memset(p, 0, sizeof *p);
     p->hue = (uint8_t)irange(0, NHUE - 1);
-    if (since_bomb > 5 && irange(0, 99) < 9) {   // rare bomb, a single block that blows up where it lands
+    static const int BOMB_GAP[4] = {0, 14, 5, 2}, BOMB_PCT[4] = {0, 5, 9, 14};
+    if (bomb_idx > 0 && since_bomb > BOMB_GAP[bomb_idx] && irange(0, 99) < BOMB_PCT[bomb_idx]) {   // rare bomb, a single block that blows up where it lands
         p->shape = (uint8_t)by_size[1][0]; p->bomb = true; since_bomb = 0;
         return;
     }
     since_bomb++;
     static const uint8_t WT[3][7] = {{0, 6, 12, 26, 34, 16, 6}, {0, 3, 8, 18, 30, 26, 15}, {0, 2, 5, 14, 28, 30, 21}};
     const uint8_t *w = WT[bw <= 5 ? 0 : bw >= 10 ? 2 : 1];
-    int t = irange(0, 99), n = 1;
-    for (; n < 6; n++) { t -= w[n]; if (t < 0) break; }
+    int total = 0;
+    for (int k = min_blocks; k <= max_blocks; k++) total += w[k];   // only sizes between Min and Max blocks
+    int t = irange(0, total - 1), n = min_blocks;
+    for (; n < max_blocks; n++) { t -= w[n]; if (t < 0) break; }
     p->shape = (uint8_t)by_size[n][irange(0, nby[n] - 1)];
     const Shape *s = &shapes[p->shape];
     bool horiz = true, line = is_line_shape(p->shape, &horiz);
-    bool wordy = line && irange(0, 99) < 28 && random_word(s->n, p->letters);
+    static const int SPELL_PCT[3] = {0, 28, 65};
+    bool wordy = line && irange(0, 99) < SPELL_PCT[spell_idx] && random_word(s->n, p->letters);
     if (!wordy) for (int i = 0; i < s->n; i++) p->letters[i] = pick_letter();
     int ok[4], nok = 0;
     for (int r = 0; r < 4; r++) {
@@ -284,12 +288,24 @@ static void finish_flash(void) {
 }
 
 // ---------- keys. Called from the rules task the moment a key goes down or up.
-static void menu_change(int d) {
-    if (menu_sel == 1) { bw_next += d; if (bw_next > MAXW) bw_next = MINW; if (bw_next < MINW) bw_next = MAXW; settings_set("df_w", bw_next); }
-    else if (menu_sel == 2) { word_idx = (word_idx + 4 + d) % 4; settings_set("df_wl", word_idx); }
-    else if (menu_sel == 3) { speed_idx = (speed_idx + 4 + d) % 4; settings_set("df_sp", speed_idx); }
+// Changes one setting by a step, round the ends, and keeps Min blocks at or under Max blocks.
+static void opt_change(int i, int d) {
+    const OptDef *o = &OPTS[i];
+    int n = o->hi - o->lo + 1;
+    *o->val = o->lo + (*o->val - o->lo + n + d) % n;
+    if (i == O_MIN && min_blocks > max_blocks) max_blocks = min_blocks;
+    if (i == O_MAX && max_blocks < min_blocks) min_blocks = max_blocks;
+    settings_set(o->key, *o->val);
+    settings_set("df_mn", min_blocks); settings_set("df_mx", max_blocks);
 }
-#define MENU_N 6
+static void opts_load(void) {
+    for (int i = 0; i < NOPT; i++) {
+        int v = settings_get(OPTS[i].key, OPTS[i].def);
+        *OPTS[i].val = v < OPTS[i].lo || v > OPTS[i].hi ? OPTS[i].def : v;
+    }
+    if (min_blocks > max_blocks) { min_blocks = 1; max_blocks = 6; }
+}
+#define MENU_N (NOPT + 3)   // Resume, the settings, New game, Mode 1
 static void open_menu(int from) { menu_from = from; state = ST_MENU; menu_sel = 0; }
 
 static void game_key(int code, bool down) {
@@ -300,15 +316,11 @@ static void game_key(int code, bool down) {
         return;
     }
     switch (state) {
-        case ST_TITLE:
-            if (code == K_UP) menu_sel = (menu_sel + 3) % 4;
-            else if (code == K_DOWN) menu_sel = (menu_sel + 1) % 4;
-            else if (code == K_LEFT || code == K_RIGHT) {
-                int d = code == K_RIGHT ? 1 : -1;
-                if (menu_sel == 0) { bw_next += d; if (bw_next > MAXW) bw_next = MINW; if (bw_next < MINW) bw_next = MAXW; settings_set("df_w", bw_next); }
-                else if (menu_sel == 1) { word_idx = (word_idx + 4 + d) % 4; settings_set("df_wl", word_idx); }
-                else if (menu_sel == 2) { speed_idx = (speed_idx + 4 + d) % 4; settings_set("df_sp", speed_idx); }
-            } else if (code == K_ENTER || code == K_SPACE) game_reset();
+        case ST_TITLE:   // the settings, then Play
+            if (code == K_UP) menu_sel = (menu_sel + NOPT) % (NOPT + 1);
+            else if (code == K_DOWN) menu_sel = (menu_sel + 1) % (NOPT + 1);
+            else if ((code == K_LEFT || code == K_RIGHT) && menu_sel < NOPT) opt_change(menu_sel, code == K_RIGHT ? 1 : -1);
+            else if (code == K_ENTER || code == K_SPACE) game_reset();
             else if (code == K_ESC) platform_exit();
             break;
         case ST_PLAY:
@@ -335,17 +347,17 @@ static void game_key(int code, bool down) {
             if (code == K_ENTER || code == K_SPACE) game_reset();
             else if (code == K_ESC) open_menu(ST_OVER);
             break;
-        case ST_MENU:
+        case ST_MENU:   // Resume, the settings, New game, Mode 1
             if (code == K_UP) menu_sel = (menu_sel + MENU_N - 1) % MENU_N;
             else if (code == K_DOWN) menu_sel = (menu_sel + 1) % MENU_N;
-            else if (code == K_LEFT) menu_change(-1);
-            else if (code == K_RIGHT) menu_change(1);
+            else if (code == K_LEFT && menu_sel >= 1 && menu_sel <= NOPT) opt_change(menu_sel - 1, -1);
+            else if (code == K_RIGHT && menu_sel >= 1 && menu_sel <= NOPT) opt_change(menu_sel - 1, 1);
             else if (code == K_ESC || code == K_SPACE) state = menu_from;
             else if (code == K_ENTER) {
                 if (menu_sel == 0) state = menu_from;
-                else if (menu_sel == 4) game_reset();
-                else if (menu_sel == 5) platform_exit();
-                else menu_change(1);
+                else if (menu_sel == NOPT + 1) game_reset();
+                else if (menu_sel == NOPT + 2) platform_exit();
+                else opt_change(menu_sel - 1, 1);
             }
             break;
     }
@@ -416,7 +428,7 @@ static void game_update(float dt) {
 // Copies what the picture needs. Called with the lock held.
 static void snap_take(void) {
     S.state = state; S.phase = phase; S.bw = bw; S.bx0 = bx0; S.by0 = by0; S.bx1 = bx1; S.by1 = by1;
-    S.level = level; S.lines_total = lines_total; S.words_total = words_total; S.word_idx = word_idx; S.speed_idx = speed_idx;
+    S.level = level; S.lines_total = lines_total; S.words_total = words_total; S.word_idx = word_idx; S.speed_idx = speed_idx; for (int i = 0; i < NOPT; i++) S.optv[i] = *OPTS[i].val;
     S.menu_sel = menu_sel; S.menu_from = menu_from; S.bw_next = bw_next; S.banner_pts = banner_pts;
     S.score = score; S.hiscore = hiscore;
     memcpy(S.board, board, sizeof board);

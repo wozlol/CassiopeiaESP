@@ -70,10 +70,8 @@ void app_main(void) {
     blocks_init();
     dict_init(words_start);
     rng ^= (uint32_t)esp_timer_get_time();
-    bw_next = settings_get("df_w", 4); if (bw_next < MINW || bw_next > MAXW) bw_next = 4;
+    opts_load();
     bw = bw_next;
-    word_idx = settings_get("df_wl", 2); if (word_idx < 0 || word_idx > 3) word_idx = 2;
-    speed_idx = settings_get("df_sp", 2); if (speed_idx < 0 || speed_idx > 3) speed_idx = 2;
     hiscore = settings_get("df_hi", 0);
     layout();
     moon_phase = frand();
@@ -225,6 +223,18 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 3; i++) step_frame(false, true, argv[2], NULL);
     game_key(K_ESC, true); game_key(K_ESC, false);
     { game_reset(); level = 1; for (int i = 0; i < 140; i++) step_frame(false, true, argv[2], NULL); long b0 = host_bytes; for (int i = 0; i < 60; i++) step_frame(false, true, argv[2], i == 30 ? "falling" : NULL); printf("a piece falling, nothing else: %.1f KB a frame\n", (host_bytes - b0) / 1024.0 / 60); }
+    { int saved_min = min_blocks, saved_max = max_blocks, bad = 0, bombs = 0, spelled = 0, total_p = 4000;   // Min and Max blocks, bombs and spelled pieces
+      min_blocks = 3; max_blocks = 4;
+      for (int i = 0; i < total_p; i++) { Piece p; make_piece(&p); if (p.bomb) { bombs++; continue; } int sz = shapes[p.shape].n; if (sz < 3 || sz > 4) bad++; }
+      min_blocks = 5; max_blocks = 5; for (int i = 0; i < 500; i++) { Piece p; make_piece(&p); if (!p.bomb && shapes[p.shape].n != 5) bad++; }
+      min_blocks = 1; max_blocks = 1; for (int i = 0; i < 500; i++) { Piece p; make_piece(&p); if (!p.bomb && shapes[p.shape].n != 1) bad++; }
+      min_blocks = saved_min; max_blocks = saved_max;
+      int counts[4];
+      for (int b = 0; b < 4; b++) { bomb_idx = b; since_bomb = 0; counts[b] = 0; for (int i = 0; i < 2000; i++) { Piece p; make_piece(&p); if (p.bomb) counts[b]++; } }
+      bomb_idx = 2;
+      for (int s = 0; s < 3; s++) { spell_idx = s; int w = 0; for (int i = 0; i < 3000; i++) { Piece p; make_piece(&p); bool line = false, h; if (!p.bomb) line = is_line_shape(p.shape, &h); if (line && is_word(p.letters, shapes[p.shape].n)) w++; } if (s == 1) spelled = w; printf("spelled %d: %d of 3000 pieces spell a word\n", s, w); }
+      spell_idx = 1;
+      printf("settings check: wrong sizes %d, bombs per 2000 pieces none/rare/normal/often %d %d %d %d\n", bad, counts[0], counts[1], counts[2], counts[3]); (void)bombs; (void)spelled; (void)total_p; }
     int shot = 0, flashshots = 0, over_shot = 0;
     long bytes0 = host_bytes;
     for (int f = 0; f < total; f++) {
