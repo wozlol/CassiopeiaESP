@@ -1,4 +1,4 @@
-// Asciiroids, a 3D first person space game drawn in text characters for the cyberdeck.
+// Asciiroids III, a 3D first person space game drawn in text characters for the cyberdeck.
 // Fly, shoot rocks into smaller rocks, and collect the crystals they drop.
 // The 3D view is rendered into the same text cell grid the terminal uses, with a depth buffer, so rocks hide each other correctly.
 #include <math.h>
@@ -208,6 +208,7 @@ static int score, hiscore, level, collected, rock_target;
 static bool autofire, boosting;
 static float flash, shake, gem_timer, play_time;
 static char msg[40];
+static char start_why[40];   // why the cyberdeck last started, shown on the title screen
 static float msg_t;
 
 static const float ROCK_RAD[3] = {10.0f, 5.0f, 2.4f};
@@ -656,7 +657,7 @@ static void render_overlay(void) {
     uint16_t hud = COL(H_HUD, 3), gold = COL(H_GOLD, 3), red = COL(H_RED, 3);
     int cx = cols / 2, top = rows / 2 - 7;
     if (state == ST_TITLE) {
-        put_text(cx - 10, top, "A S C I I R O I D S", gold);
+        put_text(cx - 12, top, "A S C I I R O I D S  III", gold);
         put_text(cx - 13, top + 1, "3D ASCII SPACE MINER", hud);
         put_text(cx - 20, top + 3, "Arrows steer      A D roll", hud);
         put_text(cx - 20, top + 4, "W S throttle      Shift boost", hud);
@@ -667,6 +668,7 @@ static void render_overlay(void) {
         snprintf(b, sizeof b, "BEST %06d", hiscore);
         put_text(cx - 5, top + 10, b, gold);
         put_text(cx - 8, top + 12, "ENTER to launch", gold);
+        put_text(cx - (int)strlen(start_why) / 2, top + 14, start_why, COL(H_STAR, 3));
     } else if (state == ST_PAUSE) {
         put_text(cx - 3, rows / 2, "PAUSED", gold);
         put_text(cx - 9, rows / 2 + 1, "P or ENTER resumes", hud);
@@ -863,6 +865,10 @@ static void init_palette(void) {
 }
 
 void app_main(void) {
+    esp_reset_reason_t why = esp_reset_reason();
+    snprintf(start_why, sizeof start_why, "Last start: %s", why == ESP_RST_POWERON ? "power on" : why == ESP_RST_SW ? "restart by software" : why == ESP_RST_DEEPSLEEP ? "woke from Off" :
+             why == ESP_RST_PANIC ? "CRASH (panic)" : why == ESP_RST_BROWNOUT ? "POWER DIP (brownout)" : why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ? "CRASH (watchdog)" : why == ESP_RST_EXT ? "reset pin" : "other");
+    ESP_LOGI(TAG, "reset reason %d", (int)why);
     launcher_guard_start();
     display_init();
     settings_init();
