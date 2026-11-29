@@ -2303,12 +2303,17 @@ static bool hotkeys(uint16_t code) {
     // Alt Left and Right are Home and End. While you are scrolled back in a conversation they jump to the top and
     // back to the bottom, where typing goes on as normal.
     if (alt && code == HID_LEFT) {
-        if (rscroll) cb.send("\x1b<", 2);
-        else if (session_live() && vterm_mouse_reporting()) { wheel(true); rscroll = true; cb.send("\x1b<", 2); }   // from the bottom, one wheel step into the history, then to the top
-        else send_keys(VTKEY_HOME, 0);
+        if (rscroll) cb.send("\x1b<", 2);   // tmux scroll mode, to the top
+        if (session_live() && vterm_mouse_reporting()) send_keys(VTKEY_HOME, VTMOD_CTRL);   // Claude fullscreen: Ctrl Home is the start of the conversation
+        else if (!rscroll) send_keys(VTKEY_HOME, 0);
         return true;
     }
-    if (alt && code == HID_RIGHT) { if (rscroll) exit_remote_scroll(); else send_keys(VTKEY_END, 0); return true; }
+    if (alt && code == HID_RIGHT) {
+        if (session_live() && vterm_mouse_reporting()) send_keys(VTKEY_END, VTMOD_CTRL);   // Claude fullscreen: Ctrl End is the latest message
+        else if (!rscroll) send_keys(VTKEY_END, 0);
+        exit_remote_scroll();   // tmux scroll mode, back to the bottom, does nothing when not in it
+        return true;
+    }
     if (alt && code == 43) { if (prev_session[0] && pc.fp[0]) attach_to(prev_session); return true; }   // Alt Tab, the other session
     if (alt && code >= 30 && code <= 38) { int i = code - 30; if (i < nsl) attach_to(sl[i].name); return true; }   // Alt 1 to 9
     if (vterm_scroll_offset() > 0 && !ctrl && !alt) vterm_scroll_reset();   // typing brings the view back to the bottom
