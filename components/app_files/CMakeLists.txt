@@ -1,1 +1,1 @@
-idf_component_register(SRCS "app_files.c" INCLUDE_DIRS "include" REQUIRES app_common app_imgview vault PRIV_REQUIRES status_led display a11_keys touch prefs sdcard board esp_timer esp_system app_update esp_partition)
+idf_component_register(SRCS "app_files.c" INCLUDE_DIRS "include" REQUIRES app_common app_imgview vault PRIV_REQUIRES app_edit status_led display a11_keys touch prefs sdcard board esp_timer esp_system app_update esp_partition)

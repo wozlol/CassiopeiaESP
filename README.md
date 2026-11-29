@@ -15,12 +15,13 @@ This is a personal hobby project for my own devices and my own computers. It is 
 7. [The helper on your computers](#the-helper-on-your-computers)
 8. [The SD card and the library](#the-sd-card-and-the-library)
 9. [The reader](#the-reader)
-10. [Update the card over Wi-Fi, sync mode](#update-the-card-over-wi-fi-sync-mode)
-11. [Remote access with Tailscale, step by step](#remote-access-with-tailscale-step-by-step)
-12. [Making your own packs](#making-your-own-packs)
-13. [Problems and fixes](#problems-and-fixes)
-14. [Safety notes](#safety-notes)
-15. [Repository layout](#repository-layout)
+10. [The text editor](#the-text-editor)
+11. [Update the card over Wi-Fi, sync mode](#update-the-card-over-wi-fi-sync-mode)
+12. [Remote access with Tailscale, step by step](#remote-access-with-tailscale-step-by-step)
+13. [Making your own packs](#making-your-own-packs)
+14. [Problems and fixes](#problems-and-fixes)
+15. [Safety notes](#safety-notes)
+16. [Repository layout](#repository-layout)
 
 ## What is in the box
 
@@ -197,6 +198,33 @@ Open Library. Enter opens a pack or a file. Inside a pack, the top line is the s
 | Scroll bar | The strip on the right edge. Drag it to jump. |
 | Picture | Tap or Enter zooms in and back. Plus and minus change the zoom. Drag or the arrows move around. Esc, Backspace or holding a finger down closes. |
 | T | Next theme. |
+
+## The text editor
+
+The file manager (in Mode 1 and in the Library) edits text files. In the Files list press `m` for the menu, then `Edit text` for the highlighted file or `New text file` to make one (a name without a dot becomes `.txt`). Nothing of the editor stays in memory, the file is loaded on open and everything is freed on close. Files over 512 KB and files with zero bytes in them are refused. Line endings (LF or CRLF) and UTF-8 text are kept as they are in the file. Saving writes a temporary file first, so switching off in the middle never loses the old file. The vault cannot be edited.
+
+| Key | Does |
+|---|---|
+| Esc | Opens the menu. With a selection it only clears the selection. Touching the bottom line opens it too |
+| Arrows, Page Up, Page Down | Move. Shift extends a selection |
+| Alt Left, Alt Right | Start and end of the line |
+| Alt Up, Alt Down | A page |
+| Ctrl Left, Ctrl Right | A word |
+| Ctrl Up, Ctrl Down | Start and end of the file |
+| Ctrl S, Ctrl Q | Save, close (asks when there are unsaved changes) |
+| Ctrl Z, Ctrl Y or Ctrl Shift Z | Undo, redo. Typing, backspacing and each paste or replace are separate steps |
+| Ctrl X, Ctrl C, Ctrl V | Cut, copy, paste through the shared clipboard of Mode 1. With nothing selected cut and copy take the whole line. The clipboard holds 1000 characters, so a longer selection is refused |
+| Ctrl A | Select all |
+| Ctrl F | Find. Enter goes to the next match, Up to the one before, Esc closes the bar. A capital letter in the term makes it match case |
+| Ctrl H | Replace. Asks for the term, the new text, then y replaces this one, n skips, a replaces the rest, Esc stops. All of it undoes in one step |
+| Ctrl G | Go to a line number |
+| Ctrl K, Ctrl D | Delete the line, copy the line below |
+| Tab, Shift Tab | Insert spaces to the next stop of 4, or indent and outdent the selected lines |
+| Ctrl Backspace, Ctrl Delete | Delete a word |
+| Enter | New line with the same indent |
+| Ctrl M | The menu, as Esc |
+
+The menu also has Save as, Wrap long lines and Line numbers (both are remembered). Off with unsaved changes asks to save first. The top line shows the file name, a star when there are unsaved changes, and the line and column. A drag scrolls, a tap puts the cursor there.
 
 ## Update the card over Wi-Fi, sync mode
 
@@ -392,7 +420,7 @@ The handheld stores its SSH key encrypted. A short PIN could still be guessed of
 | Folder | Holds |
 |---|---|
 | `modes/` | One ESP-IDF project per mode, the shared defaults, the SD card starter files. |
-| `components/` | Shared code: display, keys, SSH client, sessions, themes, clipboard, Tailscale link, status LED and more. |
+| `components/` | Shared code: display, keys, SSH client, sessions, themes, clipboard, Tailscale link, status LED, the text editor and more. |
 | `helper/` | The Go program that runs on your computers. |
 | `tools/` | Pack builders, SD sync, loader and keyboard tools. |
 | `nrf/` and `nrf-tools/` | The keyboard chip's firmware and the tools that flash it over SWD. |

@@ -11,6 +11,7 @@
 #include "app_imgview.h"
 #include "app_camera.h"
 #include "app_icons.h"
+#include "app_edit.h"
 #include "app_popup.h"
 #include "vault.h"
 #include "app_sleep.h"
@@ -45,7 +46,7 @@
 #define HID_UP 82
 static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
 
-typedef enum { ST_LIST, ST_CONFIRM, ST_NEWDIR, ST_MSG, ST_PICTURE, ST_NOCARD, ST_THUMBS, ST_PDEL, ST_POPUP, ST_VPW, ST_VNEW, ST_VNEW2, ST_VERASE, ST_VRECV } state_t;
+typedef enum { ST_LIST, ST_CONFIRM, ST_NEWDIR, ST_MSG, ST_PICTURE, ST_NOCARD, ST_THUMBS, ST_PDEL, ST_POPUP, ST_VPW, ST_VNEW, ST_VNEW2, ST_VERASE, ST_VRECV, ST_EDIT, ST_NEWFILE } state_t;
 static state_t state = ST_LIST;
 static char msg_text[200];
 static terminal_cell_t *scr, *back_buf;
@@ -254,6 +255,8 @@ static void popup_open_list(void) {   // every key of the list that the line at 
     if (nents) pop.items[n++] = (popup_item_t){"x", cut_path[0] ? "Cut again" : "Cut", 'x'};
     if (cut_path[0]) pop.items[n++] = (popup_item_t){"p", "Paste here", 'p'};
     pop.items[n++] = (popup_item_t){"n", "New folder", 'n'};
+    pop.items[n++] = (popup_item_t){"t", "New text file", 't'};
+    if (nents && !ents[bsel].dir) pop.items[n++] = (popup_item_t){"i", "Edit text", 'i'};
     pop.items[n++] = (popup_item_t){"c", "Camera folder", 'c'};
     pop.items[n++] = (popup_item_t){"e", "Eject card", 'e'};
     {   // the picture cache: how big it is, and a way to take it away
@@ -643,6 +646,16 @@ static void draw_screen(void) {
         footer("Enter makes it   Esc cancels");
         return;
     }
+    if (state == ST_EDIT) { edit_draw(scr, cols, rows); return; }
+    if (state == ST_NEWFILE) {
+        header("New text file");
+        put(2, 1, "Name for the new file:", 0);
+        snprintf(b, sizeof b, " %s_", nd_buf);
+        put(3, 1, b, ATTR_BOLD);
+        put_flow(5, 1, "Without a dot in the name it becomes a .txt file.", 0);
+        footer("Enter makes it and opens it   Esc cancels");
+        return;
+    }
     if (state == ST_NOCARD) {
         header("Files");
         put_flow(2, 1, ejected ? "The card is safe to take out. Put a card in and press Enter." : sdcard_problem() == 2 ? "This card could not be read. Put another card in, or go back." : "No card. Put a card in and it opens by itself.", ATTR_BOLD);
@@ -709,10 +722,27 @@ static void to_loader(void) {
     esp_ota_set_boot_partition(esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL));
     esp_restart();
 }
+static char edit_name[64];
+static void reselect(const char *name) {
+    for (int i = 0; i < nents; i++) if (!strcmp(ents[i].name, name)) { bsel = i; return; }
+}
+// The text editor is loaded when a file is opened in it and freed when it closes, nothing of it stays in memory between edits.
+static void edit_launch(const char *full) {
+    char err[120];
+    const char *b = strrchr(full, '/');
+    snprintf(edit_name, sizeof edit_name, "%s", b ? b + 1 : full);
+    if (!edit_open(full, err, sizeof err)) { msg_show("%s", err); return; }
+    state = ST_EDIT;
+}
+static void edit_finished(void) {   // back to the list with the file that was edited selected, its size may have changed
+    state = ST_LIST;
+    browse(cwd);
+    reselect(edit_name);
+}
 static void key_list(uint16_t code) {
     char c = a11_hid_to_char(code, shift, false);
     if (ctrl && alt && code == 22) { vault_from_start = false; vault_begin(); return; }   // Ctrl Alt S
-    if (in_vault() && (c == 'x' || c == 'p' || c == 'n' || c == 'c')) return;   // the vault is read, deleted from and filled from the computer only
+    if (in_vault() && (c == 'x' || c == 'p' || c == 'n' || c == 'c' || c == 't' || c == 'i')) return;   // the vault is read, deleted from and filled from the computer only
     if (in_vault() && c == 'z') { state = ST_VERASE; return; }
     if (in_vault() && c == 'r' && receive_handler) {
         const char *u = receive_handler(true);
@@ -781,6 +811,13 @@ static void key_list(uint16_t code) {
         else msg_show("Could not move %s.", base);
     }
     else if (c == 'n') { nd_buf[0] = 0; state = ST_NEWDIR; }
+    else if (c == 't') { nd_buf[0] = 0; state = ST_NEWFILE; }
+    else if (c == 'i' && nents && !ents[bsel].dir) {
+        char p[400];
+        snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[bsel].name);
+        if (is_jpeg(ents[bsel].name) || is_sound(ents[bsel].name)) msg_show("%s is not a text file.", ents[bsel].name);
+        else edit_launch(p);
+    }
 }
 static void vault_leave(void) { state = ST_LIST; if (vault_from_start) { vault_from_start = false; quit_app = APP_BACK; } }
 static void draw(void);
@@ -829,6 +866,29 @@ static void key_newdir(uint16_t code) {
     }
     else if (c >= 32 && c < 127 && c != '/' && c != '\\' && c != ':' && c != '*' && c != '?' && c != '"' && c != '<' && c != '>' && c != '|' && n < sizeof nd_buf - 1) { nd_buf[n] = c; nd_buf[n + 1] = 0; }
 }
+static void key_newfile(uint16_t code) {
+    char c = a11_hid_to_char(code, shift, false);
+    size_t n = strlen(nd_buf);
+    if (code == HID_ESC) state = ST_LIST;
+    else if (code == HID_BACKSPACE) { if (n) nd_buf[n - 1] = 0; }
+    else if (code == HID_ENTER) {
+        if (!n) { state = ST_LIST; return; }
+        char name[64];
+        snprintf(name, sizeof name, "%s%s", nd_buf, strchr(nd_buf, '.') ? "" : ".txt");   // no dot in the name, so it becomes a .txt
+        char p[400];
+        snprintf(p, sizeof p, "%.255s/%s", cwd, name);
+        struct stat st;
+        if (stat(p, &st) == 0) { msg_show("There is already something called %s here.", name); return; }
+        FILE *f = fopen(p, "wb");
+        if (!f) { msg_show("Could not make %s.", name); return; }
+        fclose(f);
+        state = ST_LIST;
+        browse(cwd);
+        reselect(name);
+        edit_launch(p);
+    }
+    else if (c >= 32 && c < 127 && c != '/' && c != '\\' && c != ':' && c != '*' && c != '?' && c != '"' && c != '<' && c != '>' && c != '|' && n < sizeof nd_buf - 1) { nd_buf[n] = c; nd_buf[n + 1] = 0; }
+}
 static void handle_key(a11_event_t ev) {
     uint16_t code = ev.code;
     if (code == A11_HID_CAPS_LOCK) code = A11_HID_LEFT_CTRL;
@@ -840,6 +900,7 @@ static void handle_key(a11_event_t ev) {
         if (ev.down) gui_tap = true;
         else if (gui_tap) {   // GUI on its own opens the GUI menu, and again closes it. Esc is the way back.
             gui_tap = false;
+            if (state == ST_EDIT && edit_dirty()) { edit_note("Save or close first, then open the GUI menu"); return; }
             if (menu_handler) {
                 bool was_pic = state == ST_PICTURE;
                 app_exit_t r = menu_handler();
@@ -855,13 +916,26 @@ static void handle_key(a11_event_t ev) {
     }
     if (!ev.down) return;
     gui_tap = false;
-    if (code == A11_KEY_OFF) { camera_note_place(true); quit_app = APP_SLEEP; return; }
+    if (code == A11_KEY_OFF) {
+        if (state == ST_EDIT) {   // unsaved text is asked about first
+            if (edit_sleep() == EDIT_CLOSED_SLEEP) { camera_note_place(true); quit_app = APP_SLEEP; }
+            return;
+        }
+        camera_note_place(true); quit_app = APP_SLEEP; return;
+    }
     if (code == A11_KEY_BACKLIGHT) { apply_brightness(ctrl ? (bright_idx == 0 ? 5 : bright_idx - 1) : (bright_idx == 5 ? 0 : bright_idx + 1)); return; }
-    if (gui && code == HID_ESC) to_loader();
+    if (gui && code == HID_ESC && !(state == ST_EDIT && edit_dirty())) to_loader();   // not with unsaved text, GUI and Esc held still goes to the loader
     if (ctrl && state != ST_PICTURE && (code == HID_MINUS || code == HID_EQUALS)) { apply_font(font_idx + (code == HID_EQUALS ? 1 : -1)); if (state == ST_LIST) browse(cwd); return; }
     switch (state) {
         case ST_LIST: key_list(code); break;
         case ST_NEWDIR: key_newdir(code); break;
+        case ST_NEWFILE: key_newfile(code); break;
+        case ST_EDIT: {
+            edit_res_t r = edit_key(code, shift, ctrl, alt);
+            if (r == EDIT_CLOSED_SLEEP) { edit_finished(); camera_note_place(true); quit_app = APP_SLEEP; }
+            else if (r == EDIT_CLOSED || !edit_active()) edit_finished();
+            break;
+        }
         case ST_VPW: case ST_VNEW: case ST_VNEW2: key_vault(code); break;
         case ST_VERASE:
             if (a11_hid_to_char(code, false, false) == 'y') { vault_lock(); vault_begin(); state = ST_VNEW; vault_from_start = false; snprintf(vmsg, sizeof vmsg, "Everything in it will be erased."); }
@@ -1016,6 +1090,11 @@ static void handle_touch(touch_event_t te) {
     int cw, ch;
     display_cell_size(&cw, &ch);
     if (state == ST_PICTURE) { if (imgview_touch2(te, ctrl) == IV_CLOSE) leave_picture(); return; }
+    if (state == ST_EDIT) {
+        edit_res_t r = edit_touch(te, cw, ch);
+        if (r != EDIT_KEEP || !edit_active()) edit_finished();
+        return;
+    }
     if (state == ST_THUMBS) {   // drag to scroll under the finger, tap to open
         static int x0, y0, off0; static bool moved;
         if (te.type == TOUCH_DOWN) { x0 = te.x; y0 = te.y; off0 = toff; moved = false; }
@@ -1103,7 +1182,7 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
         static int64_t last_probe, last_try;
         if (now - last_probe > 1200000) {   // a card taken out, or a card put in
             last_probe = now;
-            if (state != ST_NOCARD && !sdcard_present()) { if (state == ST_PICTURE) imgview_close(); sdcard_unmount(); ejected = false; nc_sel = 0; state = ST_NOCARD; cut_path[0] = 0; changed = true; }
+            if (state != ST_NOCARD && state != ST_EDIT && !sdcard_present()) { if (state == ST_PICTURE) imgview_close(); sdcard_unmount(); ejected = false; nc_sel = 0; state = ST_NOCARD; cut_path[0] = 0; changed = true; }
             else if (state == ST_NOCARD && !ejected_hold() && (sdcard_problem() != 2 || now - last_try > 8000000) && sdcard_async_state() == 0) { last_try = now; sdcard_mount_async(); }
             if (sdcard_async_state() >= 2) { bool found = sdcard_async_state() == 2; sdcard_async_ack(); if (found && state == ST_NOCARD) { snprintf(cwd, sizeof cwd, "%s", ROOT); browse(cwd); state = ST_LIST; ejected = false; changed = true; } else if (found) { /* mounted while the list was showing: nothing to do */ } changed = true; }
         }
@@ -1125,6 +1204,7 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
             last_draw = now;
         } else if (changed || now - last_draw > 1000000) { draw(); last_draw = now; }
     }
+    if (edit_active()) edit_close();   // the editor never outlives the file manager
     if (state == ST_PICTURE) { from_thumbs = false; leave_picture(); }
     if (state == ST_THUMBS) thumbs_leave();
     if (quit_app != APP_SLEEP) camera_note_place(false);   // where the person was, for the next Ctrl and On
