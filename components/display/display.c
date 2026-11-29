@@ -82,19 +82,29 @@ static volatile int sb_pos, sb_vis, sb_total;
 static bool sb_drawn, strip_need;
 static uint16_t *sbuf;
 // Where the screen task is, for finding a stall: 1 sleeping, 2 waiting for the lock, 3 comparing cells, 4 waiting for a free buffer, 5 waiting for a send slot, 6 inside the panel send.
+// The stall tracing and the refused send handling are only in the programs built with A11_DISPLAY_QUEUED_IO. Mode 1 keeps the screen task exactly as it was before them.
+#ifdef A11_DISPLAY_QUEUED_IO
+#define DBG_STAGE(n) (dbg_stage = (n))
+#else
+#define DBG_STAGE(n) ((void)0)
+#endif
 static volatile uint8_t dbg_stage;
 static volatile uint32_t dbg_errs;
 static volatile int dbg_err_last;
 void display_debug(uint8_t *stage, uint32_t *errs, int *last_err) { *stage = dbg_stage; *errs = dbg_errs; *last_err = dbg_err_last; }
 
 static void send(int x, int y, int w, int h, uint16_t *buf) {
-    dbg_stage = 5;
+    DBG_STAGE(5);
     xSemaphoreTake(tx_tokens, portMAX_DELAY);
-    dbg_stage = 6;
+    DBG_STAGE(6);
     esp_err_t e = esp_lcd_panel_draw_bitmap(panel, x, y, x + w, y + h, buf);
     // A refused send queues nothing, so no done callback will ever return the slot. Give it back, otherwise two refusals lock the screen for good.
+#ifdef A11_DISPLAY_QUEUED_IO
     if (e != ESP_OK) { dbg_errs++; dbg_err_last = (int)e; xSemaphoreGive(tx_tokens); }
-    dbg_stage = 3;
+#else
+    (void)e;
+#endif
+    DBG_STAGE(3);
 }
 
 static uint16_t resolve_fg(const terminal_cell_t *c) { return c->fg_color == SENTINEL_FG ? theme.fg : c->fg_color; }
@@ -105,7 +115,7 @@ static void draw_region(int r, int c0, int c1, const terminal_cell_t *row_cells,
     bool sel_row = sel_on && r * cols + cols > sel_lo && r * cols <= sel_hi;
     uint16_t *buf = linebuf[cur_buf];
     if (!buf) return;   // the row buffers could not be made for this font, nothing is drawn instead of crashing
-    dbg_stage = 4;
+    DBG_STAGE(4);
     xSemaphoreTake(tx_tokens, portMAX_DELAY);   // wait until this buffer is free, send() takes a token again
     xSemaphoreGive(tx_tokens);
     int stride = (c1 - c0) * cw;
@@ -212,11 +222,11 @@ static void render_task(void *arg) {
     esp_task_wdt_add(NULL);
     for (;;) {
         esp_task_wdt_reset();
-        dbg_stage = 1;
+        DBG_STAGE(1);
         vTaskDelay(pdMS_TO_TICKS(16));
-        dbg_stage = 2;
+        DBG_STAGE(2);
         xSemaphoreTake(lock, portMAX_DELAY);
-        dbg_stage = 3;
+        DBG_STAGE(3);
         if (!panel_asleep && !raw_mode && cells && shadow && cells_cols == cols && cells_rows == rows) {
             int64_t now = esp_timer_get_time();
             int mode = cur_mode;
