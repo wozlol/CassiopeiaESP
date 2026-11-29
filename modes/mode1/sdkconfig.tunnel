@@ -4,3 +4,8 @@
 # An interface with no esp-netif then reads as empty, and ESP-IDF skips it. The one slot below is the one the bridge option needs.
 CONFIG_ESP_NETIF_BRIDGE_EN=y
 CONFIG_LWIP_NUM_NETIF_CLIENT_DATA=1
+# MicroLink keeps one relay (DERP) connection, to the region set here, and a computer only hears the handshake request if it is connected to that same region.
+# Real Tailscale clients connect to the other computer's region, MicroLink does not. The default is 9 (Dallas). The Mac and the PC are homed in 17 (Los Angeles),
+# so a handshake sent through Dallas never reached the PC (seen on the handheld 2026-11-29). Set this to the region your computers are homed in.
+# Find it with tailscale status --json (the Relay of each device) and the region list in the handheld's boot log (ml_coord: DERP region N (code)).
+CONFIG_ML_DERP_REGION=17
