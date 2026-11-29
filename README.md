@@ -37,11 +37,12 @@ This is a personal hobby project for my own devices and my own computers. It is 
 
 | Seen working on the device | Built, not yet seen working |
 |---|---|
-| Terminal sessions to a Mac and a Windows PC through the helper, at home | Tailscale link from the handheld to your computers while away |
-| Pairing a computer by matching a code on both screens | Zoom and pan in the picture viewer, manual packs with page pictures |
-| Library list, search, scroll bar | Tap and hold on links, find as you type, copy and paste in the reader |
-| Theme editor | The star effect for GUI plus Esc, brightness key and Off in the loader |
-| Installing modes from the SD card in the loader | Get files from the computer, Wi-Fi sync mode, the loader suggesting the slot with the same name |
+| Terminal sessions to a Mac and a Windows PC through the helper, at home and through Tailscale from a phone hotspot | Zoom and pan in the picture viewer, manual packs with page pictures |
+| Pairing a computer by matching a code on both screens | Tap and hold on links, find as you type, copy and paste in the reader |
+| Library list, search, scroll bar | The star effect for GUI plus Esc, brightness key and Off in the loader |
+| Theme editor | Get files from the computer, Wi-Fi sync mode, the loader suggesting the slot with the same name |
+| Installing modes from the SD card in the loader | The Tailscale login QR code, the name, home and away labels on the Computer screen, Ctrl Backspace to clear a typed field |
+| The animated hourglass and seconds counter on the Working screen | Pairing a computer from away by typing its Tailscale number |
 
 Anything in the right column is a test build until it is checked on hardware. See `Firmware/README.txt` for the exact build.
 
@@ -104,7 +105,7 @@ Tap GUI to open the menu. Up and Down move, Left and Right change a value, Enter
 | Wi-Fi | Join a network. |
 | Computer | Up to four computers. Enter switches, A adds or pairs again, E sets the away address, F forgets. |
 | Theme, Theme editor | Nine built-in themes and eight of your own. The editor sets text, background and cursor color, saves, loads, copies, deletes. |
-| Tailscale | Switch it on, join with a one-time key, choose whether the away address is used. See the Tailscale section. |
+| Tailscale | Switch it on, join with a one-time key, show the login link as a QR code, choose whether the away address is used. See the Tailscale section. |
 | Font, Brightness, Backgrounds, Caps key | Display and key settings. |
 | Get files from the computer | Pulls files the computer put in its drop folder onto the SD card. |
 | Battery and power, Security, Status | Charge estimate and auto sleep, PIN and key, system numbers including the last route used. |
@@ -307,7 +308,7 @@ Change the address in the test to one of your computers. If your Access controls
 3. Wait up to a minute. The Status line goes from Joining to Connected and shows a 100. address.
 4. In the admin page under Machines you should see `wozlol` with the `tag:wozlol` tag.
 
-If you would rather not type a key, switch Tailscale on without one. It shows a link on the screen. Open the link on a phone and approve. Then in the admin page under Machines edit the handheld's tags and add `tag:wozlol`, otherwise it has the same reach as your own devices.
+If you would rather not type a key, switch Tailscale on without one. It shows a link on the screen. Open the link on a phone and approve. The line Show the login link as a QR code on the Tailscale screen shows the same link as a code to scan with the phone camera. Then in the admin page under Machines edit the handheld's tags and add `tag:wozlol`, otherwise it has the same reach as your own devices.
 
 ### Part 5, tell it where each computer is
 
@@ -315,7 +316,9 @@ If you would rather not type a key, switch Tailscale on without one. It shows a 
 2. Do the same for every other computer. Use the number, not the name. The tunnel does not look up names.
 3. GUI menu, Tailscale. Check that Use the away address if home does not answer says Yes.
 
-How it chooses a route: it always tries the home address first for 3 seconds. If that does not answer and Tailscale is connected, it uses the away address. At home nothing changes.
+How it chooses a route: it always tries the home address first for 3 seconds. If that does not answer and Tailscale is connected, it uses the away address. At home nothing changes. Before it connects to a 100. address it brings the tunnel up to that computer, which takes a second or two.
+
+Each row on the Computer screen shows name, home and away. A sets the home address and pairs, E sets the away address, and Ctrl Backspace clears a typed field.
 
 ### Part 6, keep the computers ready
 
@@ -329,9 +332,13 @@ How it chooses a route: it always tries the home address first for 3 seconds. If
 
 1. Turn on your phone's hotspot. On an iPhone turn on Maximize Compatibility, because the handheld only uses 2.4 GHz Wi-Fi.
 2. GUI menu, Wi-Fi, join the hotspot. Tailscale shows Connected again after a short wait.
-3. GUI menu, Computer, pick a computer with Enter. Then GUI menu, Sessions, and open a session. The first connect takes longer, because the home address is tried first.
+3. GUI menu, Computer, pick a computer with Enter. Then GUI menu, Sessions, and open a session. The first connect takes longer, because the home address is tried first. Wait for Tailscale to say Connected before opening Sessions, because a try before that only uses the home address. The Working screen shows an hourglass and the seconds waited. A timeout says which addresses failed and whether the tunnel came up.
 4. GUI menu, Status. The Last link line says through Tailscale when the away address was used.
 5. Repeat for every computer.
+
+### The relay region
+
+The handheld keeps one connection to a Tailscale relay and can start a connection only to a computer that uses the same relay. The setting is `CONFIG_ML_DERP_REGION` in `modes/mode1/sdkconfig.tunnel`, and the shipped build uses 17 (Los Angeles). Find the relay of each of your computers with `tailscale status --json` and read `Relay` for each device. The region numbers are in the handheld's boot log, on the lines that start `ml_coord: DERP region`. If your computers use another relay, set that number in `sdkconfig.tunnel` and rebuild Mode 1.
 
 ### Putting it away, and taking it back
 
@@ -371,6 +378,8 @@ Run the tools with a Python that has Pillow, libzim and cairosvg. Pictures are s
 | Install says the slot is running | You asked it to overwrite the mode it is running from | Use the loader for that one. |
 | Away connect works at home but not on the hotspot | The hotspot is 5 GHz only, or Tailscale on the computer is stopped | Turn on Maximize Compatibility, and check Tailscale on the computer. |
 | Connect works from the Mac but the handheld times out | The access rule does not allow port 2222 for `tag:wozlol` | Check Part 2 and the tag on the handheld. |
+| Timed out, home no answer, away no answer, tunnel did not come up | The computer uses a different Tailscale relay than the handheld, or Tailscale on the computer is stopped or asleep | Check the relay region section and Tailscale on the computer. |
+| Timed out, home no answer, away no answer, tunnel was up | The helper is not running, or port 2222 is blocked by the computer's firewall or the access rule | Start the helper and check the firewall and Part 2. |
 | A pack is missing from search | It is not in `library`, or it has no `pack.txt` | Check the folder and run the sync again. |
 | Loader says a slot is empty | Nothing is installed there | Install a mode file into it. |
 
