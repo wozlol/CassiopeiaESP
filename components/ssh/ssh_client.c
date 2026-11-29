@@ -167,7 +167,7 @@ static volatile bool s_connect_cancel = false;
 
 /* Fingerprint of the most recent connect attempt + last error message. */
 static char s_fingerprint[65] = "";
-static char s_last_error[96]  = "";
+static char s_last_error[160] = "";
 
 static void set_last_error(const char *msg)
 {
@@ -588,9 +588,11 @@ esp_err_t ssh_client_connect(const ssh_config_t *config)
     s_used_alt = false;
     const char *tries[3] = { config->host, (config->alt_host && config->alt_host[0]) ? config->alt_host : NULL, NULL };   // the last NULL ends the list, tries[t + 1] below reads it at t = 1
     esp_err_t crc = ESP_FAIL;
+    bool ready[2] = { true, true };   // false when an address needs the Tailscale tunnel and it did not come up in time
     for (int t = 0; t < 2 && tries[t]; t++) {
         struct addrinfo *res = NULL;
-        if (t == 1 && config->before_alt) config->before_alt(tries[1]);
+        if (config->before_try) ready[t] = config->before_try(tries[t]);
+        if (s_connect_cancel) break;   // cancelled while the tunnel was coming up
         ESP_LOGI(TAG, "Resolving %s:%s", tries[t], port_str);
         if (getaddrinfo(tries[t], port_str, &hints, &res) != 0 || res == NULL) {
             ESP_LOGE(TAG, "getaddrinfo failed for %s", tries[t]);
@@ -617,8 +619,17 @@ esp_err_t ssh_client_connect(const ssh_config_t *config)
         ESP_LOGE(TAG, "TCP connect %s",
                  crc == ESP_ERR_TIMEOUT ? "timed out" :
                  s_connect_cancel ? "cancelled" : "failed");
-        set_last_error(crc == ESP_ERR_TIMEOUT ? "Connection timed out" :
-                       s_connect_cancel ? "Cancelled" : "TCP connect failed");
+        char m[160];
+        if (crc == ESP_ERR_TIMEOUT && tries[1]) {   // both addresses were tried: say what each one did
+            snprintf(m, sizeof m, "Timed out. Home %.20s no answer. Away %.20s no answer, tunnel %s", tries[0], tries[1], ready[1] ? "was up" : "did not come up");
+            set_last_error(m);
+        } else if (crc == ESP_ERR_TIMEOUT && !ready[0]) {   // the one address is a Tailscale address and the tunnel to it did not come up
+            snprintf(m, sizeof m, "Timed out. The Tailscale tunnel to %.20s did not come up", tries[0]);
+            set_last_error(m);
+        } else {
+            set_last_error(crc == ESP_ERR_TIMEOUT ? "Connection timed out" :
+                           s_connect_cancel ? "Cancelled" : "TCP connect failed");
+        }
         ssh_cleanup();
         return ESP_FAIL;
     }

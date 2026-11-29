@@ -24,8 +24,9 @@ typedef struct {
 void sess_init(void);
 // The away address of the computer, or NULL. Asked each time a connection starts. The home address gets 3 seconds, then this one is tried.
 void sess_set_away_provider(const char *(*fn)(void));
-// Called with the away address just before it is tried, on the connect task. It may block for a few seconds. Used to bring the Tailscale tunnel up to that computer.
-void sess_set_away_prepare(void (*fn)(const char *));
+// Called with each address just before it is tried, the home address and then the away address, on the connect task. It may block for a few seconds.
+// Used to bring the Tailscale tunnel up to a 100.x address. It returns false only when the address needs the tunnel and the tunnel did not come up.
+void sess_set_tunnel_prepare(bool (*fn)(const char *));
 bool sess_via_away(void);   // the last connection went through the away address
 // Starts connecting to the saved computer. SESS_ATTACH: arg is the session name and output goes to the terminal.
 // SESS_LIST: lists sessions. SESS_KILL: ends the session named in arg, on the computer. SESS_RENAME: arg is the old name, a space, then the new name. SESS_PAIR: asks the computer to allow this device, arg is not used. Host and port come from

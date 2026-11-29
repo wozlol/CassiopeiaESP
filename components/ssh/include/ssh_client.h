@@ -68,9 +68,10 @@ typedef struct {
      * is tried. NULL or empty means no second address. */
     const char *alt_host;
     uint32_t first_timeout_ms;
-    /* CassiopeiaESP: called on the connect task just before alt_host is tried, with its address. It may block for a few seconds.
-     * Used to bring the Tailscale tunnel up to that computer first. NULL means nothing. */
-    void (*before_alt)(const char *host);
+    /* CassiopeiaESP: called on the connect task just before each address is tried, host first and then alt_host, with that address.
+     * It may block for a few seconds. Used to bring the Tailscale tunnel up to a 100.x address first. It returns false only when the
+     * address needs the tunnel and the tunnel did not come up in time. NULL means nothing. */
+    bool (*before_try)(const char *host);
 } ssh_config_t;
 /** True when the last connect had to use alt_host. */
 bool ssh_client_used_alt(void);

@@ -181,6 +181,64 @@ static int ov_text(int r, int c, const char *s, int end) { return ov_flow(r, c, 
 
 static int ov_height(const char *s, int c) { return ov_flow(0, c, s, 0, 1000, false); }
 
+// ---------- waiting animation ----------
+// An hourglass drawn with half block cells, two modules to a cell, so a module is as wide as it is tall. The sand runs from the top chamber into the
+// bottom one in 12 steps and then it is flipped and starts again. Every screen that waits for the network shows it, so a wait never looks frozen.
+#define HG_W 9
+#define HG_H 11
+#define HG_ROWS ((HG_H + 1) / 2)
+#define HG_SAND 22   // cells of sand in one chamber
+#define HG_STEPS 12
+static const char *const HG_SHAPE[HG_H] = {   // # is glass, . is room for sand, a space is outside the glass
+    "#########",
+    "#.......#",
+    "#.......#",
+    " #.....# ",
+    "  #...#  ",
+    "   #.#   ",
+    "  #...#  ",
+    " #.....# ",
+    "#.......#",
+    "#.......#",
+    "#########",
+};
+static int hg_count(int row) {
+    int n = 0;
+    for (const char *p = HG_SHAPE[row]; *p; p++) if (*p == '.') n++;
+    return n;
+}
+// k is how many cells of sand have left the top chamber, 0 to HG_SAND. Sand lies at the bottom of its chamber and fills each row from the middle out.
+// The neck shows the sand running.
+static bool hg_lit(int r, int c, int k) {
+    char ch = HG_SHAPE[r][c];
+    if (ch == '#') return true;
+    if (ch != '.') return false;
+    if (r == HG_H / 2) return k > 0 && k < HG_SAND;
+    int idx = 0;   // place in the row, counted from the middle
+    for (int x = 0; x < HG_W; x++)
+        if (HG_SHAPE[r][x] == '.' && (abs(x - HG_W / 2) < abs(c - HG_W / 2) || (abs(x - HG_W / 2) == abs(c - HG_W / 2) && x < c))) idx++;
+    for (int rr = r < HG_H / 2 ? HG_H / 2 - 1 : HG_H - 2; rr > r; rr--) idx += hg_count(rr);   // then the rows under it in the same chamber
+    return r < HG_H / 2 ? idx < HG_SAND - k : idx < k;
+}
+// Draws the hourglass with its top left cell at row r0 and column c0. Returns the first row under it.
+static int hourglass_draw(int r0, int c0, int step) {
+    int k = (step % HG_STEPS) * 2;
+    for (int row = 0; row < HG_ROWS; row++)
+        for (int c = 0; c < HG_W; c++) {
+            bool up = hg_lit(2 * row, c, k), down = 2 * row + 1 < HG_H && hg_lit(2 * row + 1, c, k);
+            int rr = r0 + row, cc = c0 + c;
+            if (rr < 0 || rr >= orows || cc < 0 || cc >= ocols) continue;
+            ov[rr * ocols + cc].cp = up && down ? 0x2588 : up ? 0x2580 : down ? 0x2584 : ' ';
+        }
+    return r0 + HG_ROWS;
+}
+// A turning bar for a status line, a space and then one of | / - \ , changing every quarter second.
+static const char *spinner(void) {
+    static char s[3] = " |";
+    s[1] = "|/-\\"[(esp_timer_get_time() / 250000) & 3];
+    return s;
+}
+
 // The title bar. Returns the first row under it.
 // A computer marker, Wi-Fi signal and battery, for the top right of the menu screens. Always in that order, the battery is the far right one.
 // The longest form that fits is used, then a shorter one, then the battery alone.
@@ -545,10 +603,10 @@ static void draw_wifi(void) {
     const char *hint = " Enter pick   o type the name   r look again   f forget   Esc back";
     int r0 = header("Wi-Fi"), end = orows - foot_h(hint);
     if (net_state() == NET_CONNECTED) snprintf(b, sizeof b, " Connected to %s", net_ssid());
-    else if (net_has_saved() || net_state() != NET_IDLE) snprintf(b, sizeof b, " %s: %s", net_ssid(), net_state_text());
+    else if (net_has_saved() || net_state() != NET_IDLE) snprintf(b, sizeof b, " %s: %s%s", net_ssid(), net_state_text(), net_state() == NET_CONNECTING ? spinner() : "");
     else snprintf(b, sizeof b, " Pick your Wi-Fi network");
     int r = ov_text(r0, 0, b, end) + 1;
-    if (scanning) { ov_text(r, 1, "Looking for networks ...", end); footer(" Please wait"); return; }
+    if (scanning) { ov_text(r, 1, "Looking for networks ...", end); footer("       Please wait"); return; }   // the spaces keep the words clear of the corner hourglass
     if (nap == 0) ov_text(r, 1, "No networks found. Press r to look again, or o to type the name. A phone hotspot may only show while its Personal Hotspot screen is open.", end);
     else draw_list(r, end, nap, wifi_sel, ap_item);
     footer(hint);
@@ -557,7 +615,10 @@ static void draw_wifi(void) {
 static void wifi_scan(void) {
     scanning = true;
     redraw();
+    vTaskDelay(pdMS_TO_TICKS(60));   // let the screen show the words first
+    display_busy_mark();             // the scan holds this task for a few seconds, the corner hourglass shows it is working
     nap = net_scan(aps, 32);
+    display_raw(false);              // the text comes back
     wifi_sel = 0;
     scanning = false;
 }
@@ -622,6 +683,21 @@ static void draw_confirm(void) {
     footer(hint);
 }
 
+// Shows the waiting screen at once, before anything slow runs, so a key press is answered on the same frame. The caller sets the real message after.
+// On the terminal the caller switches the screen itself, so nothing happens there.
+static void busy_now(busy_t kind, const char *fmt, ...) {
+    if (state == UI_OFF) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(busy_msg, sizeof busy_msg, fmt, ap);
+    va_end(ap);
+    busy_kind = kind;
+    state = UI_BUSY;
+    redraw();
+}
+
+static int64_t busy_since;   // when this wait began, kept by ui_tick, 0 when nothing waits
+
 static void draw_busy(void) {
     ov_clear();
     const char *hint = " Esc cancels";
@@ -629,8 +705,18 @@ static void draw_busy(void) {
     int r = header("Working") + 1;
     if (busy_kind == BUSY_PAIR && sess_pair_code()[0]) {
         r = ov_text(r, 1, "On your computer, check this code and type y, then press Enter:", end);
-        ov_flow(r + 1, 3, sess_pair_code(), ATTR_BOLD, end, true);
-    } else ov_text(r, 1, busy_msg, end);
+        r = ov_flow(r + 1, 3, sess_pair_code(), ATTR_BOLD, end, true);
+    } else r = ov_text(r, 1, busy_msg, end);
+    int64_t waited = busy_since ? esp_timer_get_time() - busy_since : 0;
+    char b[32];
+    if (r + 1 + HG_ROWS <= end) {   // the hourglass and the seconds beside it
+        hourglass_draw(r + 1, 2, (int)(waited / 250000));
+        snprintf(b, sizeof b, "%d s", (int)(waited / 1000000));
+        ov_put(r + 1 + HG_ROWS / 2, 2 + HG_W + 2, b, 0);
+    } else {   // a small screen, a turning bar and the seconds
+        snprintf(b, sizeof b, "%s %d s", spinner() + 1, (int)(waited / 1000000));
+        ov_text(r, 1, b, end);
+    }
     footer(hint);
 }
 
@@ -705,6 +791,7 @@ static void sess_enter(void) {
 }
 
 static void list_enter(void) {
+    busy_now(BUSY_LIST, "Asking %s for its sessions ...", pc.name);
     sess_end();
     sess_set_target(pc.host, pc.port, pc.fp);
     sess_begin(SESS_LIST, NULL);
@@ -721,6 +808,7 @@ static void attach_to(const char *name) {
             return;
         }
     if (!name[0]) { msg_show(UI_SESS, "The name is empty. Type a name"); return; }
+    busy_now(BUSY_ATTACH, "Opening %s on %s ...", name, pc.name);
     sess_end();
     sess_set_target(pc.host, pc.port, pc.fp);
     sess_begin(SESS_ATTACH, name);
@@ -799,7 +887,13 @@ static const char *away_for_sessions(void) {
     static char resolved[24];
     return tunnel_resolve(pc.away, resolved, sizeof resolved) ? resolved : NULL;   // a Tailscale name is looked up in the list of your devices
 }
-static void away_prepare(const char *ip) { tunnel_wake(ip, 8000); }   // the tunnel to that computer must be up before the connect, up to 8 seconds
+// A Tailscale address is 100.64.0.0 to 100.127.255.255. The tunnel to one must be up before the connect, which can take a few seconds.
+static bool is_tailnet_ip(const char *s) {
+    unsigned a, b, c, d;
+    char tail;
+    return sscanf(s, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) == 4 && a == 100 && b >= 64 && b <= 127 && c < 256 && d < 256;
+}
+static bool tunnel_prepare(const char *addr) { return !is_tailnet_ip(addr) || tunnel_wake(addr, 8000); }   // false only when the tunnel did not come up in time
 static void ts_item(int i, char *out, size_t cap) {
     if (i == T_ON) snprintf(out, cap, " Tailscale        < %s >", tunnel_enabled() ? "On" : "Off");
     else if (i == T_KEY) snprintf(out, cap, " Join with a key from the Tailscale admin page");
@@ -812,7 +906,7 @@ static void draw_ts(void) {
     const char *hint = " Up Down move   Left Right change   Enter select   Esc back";
     int r0 = header("Tailscale"), end = orows - foot_h(hint);
     char b[320], ip[24], url[200];
-    snprintf(b, sizeof b, " Status  %s", tunnel_state_text());
+    snprintf(b, sizeof b, " Status  %s%s", tunnel_state_text(), (tunnel_state() == TUN_STARTING || tunnel_state() == TUN_WAIT_WIFI) ? spinner() : "");
     int r = ov_text(r0, 0, b, end);
     if (tunnel_ip(ip, sizeof ip)) { snprintf(b, sizeof b, " This device  %s", ip); r = ov_text(r, 0, b, end); }
     if (tunnel_login_url(url, sizeof url)) { snprintf(b, sizeof b, " Open this on a phone or computer: %s", url); r = ov_text(r, 0, b, end); }
@@ -1080,6 +1174,7 @@ __attribute__((unused)) static void drop_enter(void) {
     state = UI_BUSY;
 }
 static void drop_get(int i) {
+    busy_now(BUSY_DROPGET, "Getting %.60s ...", drops[i].path);
     sess_end();
     sess_set_target(pc.host, pc.port, pc.fp);
     drop_sel = i;
@@ -1198,6 +1293,7 @@ static void hist_start(const char *name, bool from_term) {
     snprintf(hist_name, sizeof hist_name, "%s", name);
     hist_from_term = from_term;
     if (state == UI_OFF) { vterm_hold_cursor(true); display_set_text_buffer(ov, ocols, orows); display_set_cursor(0, 0, CURSOR_NONE); }
+    busy_now(BUSY_HIST, "Reading the history of %.30s ...", hist_name);
     sess_end();
     sess_set_target(pc.host, pc.port, pc.fp);
     sess_begin(SESS_CAPTURE, hist_name);
@@ -1328,11 +1424,26 @@ void ui_tick(void) {
         go_sleep();
         return;
     }
+    {   // the waiting animation: a new picture every quarter second on the screen that waits, so a wait never looks frozen
+        static bool was_busy;
+        static int64_t next_frame;
+        if (state == UI_BUSY) {
+            if (!was_busy) { was_busy = true; busy_since = now; next_frame = 0; }
+            if (now >= next_frame) { next_frame = now + 250000; redraw(); }
+        } else { was_busy = false; busy_since = 0; }
+    }
     if (state == UI_BUSY) { busy_tick(); return; }
     if (state == UI_WIFI) {
         static net_state_t last = NET_IDLE;
         if (after_wifi && net_state() == NET_CONNECTED) { after_wifi = false; sess_enter(); redraw(); return; }
         if (net_state() != last) { last = net_state(); redraw(); }
+        else if (net_state() == NET_CONNECTING) { static int64_t next_w; if (now >= next_w) { next_w = now + 250000; redraw(); } }   // the status line turns while it joins
+    }
+    if (state == UI_TS) {   // the status line turns while the tunnel joins, and shows Connected by itself
+        static int64_t next_t;
+        static tun_state_t last_t = TUN_OFF;
+        tun_state_t cur = tunnel_state();
+        if (cur != last_t || ((cur == TUN_STARTING || cur == TUN_WAIT_WIFI) && now >= next_t)) { last_t = cur; next_t = now + 250000; redraw(); }
     }
     // After a restart, go back into the session that was open.
     if (!restore_done && state == UI_OFF) {
@@ -1471,6 +1582,7 @@ static void key_wifi(uint16_t code) {
 // Makes another computer the active one and lists its sessions. Each computer remembers its own last session.
 static void hop_to(int slot) {
     if (slot < 0 || slot >= ID_MAX_COMPUTERS) return;
+    busy_now(BUSY_LIST, "Switching computer ...");
     if (slot != pc_slot) {
         id_computer_slot_save(pc_slot, &pc);   // keep the working copy
         sess_end();
@@ -1541,7 +1653,7 @@ static void key_find(uint16_t code) {
     else if (code == HID_DOWN) find_sel = step(find_sel, 1, 0, nfound ? nfound - 1 : 0);
     else if (code == HID_ENTER && nfound) { pair_start(found[find_sel].host, found[find_sel].port, found[find_sel].name); }
     else if (c == 'r') { find_run(); }
-    else if (c == 'a') input_start(IN_PC_HOST, "Home address of the computer, the number it has on your home Wi-Fi, like 192.168.1.60", pc.host, false, UI_FIND);
+    else if (c == 'a') input_start(IN_PC_HOST, "Home address of the computer, like 192.168.1.60 on your home Wi-Fi. A Tailscale number like 100.107.29.25 works from anywhere", pc.host, false, UI_FIND);
     else if (code == HID_ESC) state = UI_MENU;
     redraw();
 }
@@ -1978,7 +2090,7 @@ void ui_init(const ui_callbacks_t *callbacks, int *cols, int *rows) {
     webadmin_start();
     ts_use_away = settings_get("tsaway", 1) != 0;
     sess_set_away_provider(away_for_sessions);
-    sess_set_away_prepare(away_prepare);
+    sess_set_tunnel_prepare(tunnel_prepare);
     pc_slot = settings_get("pcact", 0);
     if (pc_slot < 0 || pc_slot >= ID_MAX_COMPUTERS) pc_slot = 0;
     id_computer_set_slot(pc_slot);

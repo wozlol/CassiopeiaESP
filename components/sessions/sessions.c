@@ -122,8 +122,8 @@ void sess_init(void) { ssh_client_init(); }
 // The second address for the same computer, asked for each time a connection starts. NULL or empty means none.
 static const char *(*away_provider)(void);
 void sess_set_away_provider(const char *(*fn)(void)) { away_provider = fn; }
-static void (*away_prepare)(const char *);
-void sess_set_away_prepare(void (*fn)(const char *)) { away_prepare = fn; }
+static bool (*tunnel_prepare)(const char *);
+void sess_set_tunnel_prepare(bool (*fn)(const char *)) { tunnel_prepare = fn; }
 bool sess_via_away(void) { return ssh_client_used_alt(); }
 
 void sess_set_target(const char *h, uint16_t p, const char *fp) {
@@ -150,7 +150,7 @@ static void launch(bool with_expected) {
     snprintf(alt, sizeof alt, "%s", a ? a : "");
     cfg.alt_host = alt[0] && strcmp(alt, host) != 0 ? alt : NULL;   // when the home address does not answer in 3 seconds
     cfg.first_timeout_ms = 3000;
-    cfg.before_alt = away_prepare;
+    cfg.before_try = tunnel_prepare;
     sink_closed = false;
     cap_len = 0;
     capture[0] = 0;
@@ -159,7 +159,7 @@ static void launch(bool with_expected) {
     error[0] = 0;
     auth_failed = false;
     state = SESS_CONNECTING;
-    deadline = esp_timer_get_time() + CONNECT_TIMEOUT_US + (cfg.alt_host ? 20 * 1000000LL : 0);   // room for the second address and for waking the tunnel before it
+    deadline = esp_timer_get_time() + CONNECT_TIMEOUT_US + (cfg.alt_host ? 20 * 1000000LL : 0) + (strncmp(host, "100.", 4) == 0 ? 12 * 1000000LL : 0);   // room for the second address, and for bringing the tunnel up before a 100.x address
     if (ssh_client_connect_start(&cfg) != ESP_OK) { snprintf(error, sizeof error, "Still finishing the last try. Wait a few seconds and try again"); state = SESS_ERROR; }
 }
 
