@@ -94,6 +94,13 @@ static void put_text(int c, int r, const char *s, uint16_t col) {
     }
 }
 
+// One cell by code point, for the box drawing and block characters the font has above 127.
+static void put_cp(int c, int r, uint16_t cp, uint16_t col) {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+    int k = r * cols + c;
+    g_ch[k] = cp; g_col[k] = col; g_z[k] = -1.0f;
+}
+
 // Same as put_text but the gaps between words are cleared too, for HUD lines and boxes.
 static void put_line(int c, int r, const char *s, uint16_t col) {
     if (r < 0 || r >= rows) return;
@@ -710,30 +717,26 @@ static void render_hud(void) {
     snprintf(b, sizeof b, "SPD %03d", (int)sqrtf(dot3(ship.v, ship.v)));
     put_line(cols - (int)strlen(b) - 1, 0, b, hud);
     int bw = 20, fillw = (int)(ship.hull / 100.0f * bw + 0.5f);
-    char bar[40];
-    int bl = 0;
-    bar[bl++] = '[';
-    for (int i = 0; i < bw; i++) bar[bl++] = i < fillw ? '#' : '-';
-    bar[bl++] = ']';
-    bar[bl] = 0;
-    snprintf(b, sizeof b, "HULL %s %d%%", bar, (int)ship.hull);
-    put_line(1, 1, b, ship.hull > 50 ? hud : ship.hull > 25 ? gold : red);
+    uint16_t hcol = ship.hull > 50 ? hud : ship.hull > 25 ? gold : red;
+    char b2[24];
+    put_line(1, 1, "HULL [", hcol);
+    for (int i = 0; i < bw; i++) put_cp(7 + i, 1, i < fillw ? 0x2588 : 0x2591, hcol);
+    snprintf(b2, sizeof b2, "] %d%%", (int)ship.hull);
+    put_line(7 + bw, 1, b2, hcol);
     int tf = (int)(ship.throttle * bw + 0.5f);
-    bl = 0;
-    bar[bl++] = '[';
-    for (int i = 0; i < bw; i++) bar[bl++] = i < tf ? '=' : '.';
-    bar[bl++] = ']';
-    bar[bl] = 0;
-    snprintf(b, sizeof b, "THR  %s%s", bar, boosting ? " BOOST" : autofire ? " AUTO" : "");
-    put_line(1, 2, b, hud);
+    put_line(1, 2, "THR  [", hud);
+    for (int i = 0; i < bw; i++) put_cp(7 + i, 2, i < tf ? 0x2588 : 0x2591, hud);
+    snprintf(b2, sizeof b2, "]%s", boosting ? " BOOST" : autofire ? " AUTO" : "");
+    put_line(7 + bw, 2, b2, hud);
     // message
     if (msg_t > 0) put_line((cols - (int)strlen(msg)) / 2, 4, msg, gold);
     // radar, ahead is up, objects behind are dots
     const int RW = 17, RH = 7;
     int x0 = cols - RW - 1, y0 = rows - RH - 1;
-    put_line(x0, y0, "+---------------+", hud);
-    for (int j = 1; j < RH - 1; j++) put_line(x0, y0 + j, "|               |", hud);
-    put_line(x0, y0 + RH - 1, "+---------------+", hud);
+    uint16_t faint = COL(H_HUD, 0);   // dim border, edges only, the four corners stay empty
+    for (int j = 1; j < RH - 1; j++) put_line(x0 + 1, y0 + j, "               ", hud);
+    for (int i = 1; i < RW - 1; i++) { put_cp(x0 + i, y0, 0x2500, faint); put_cp(x0 + i, y0 + RH - 1, 0x2500, faint); }
+    for (int j = 1; j < RH - 1; j++) { put_cp(x0, y0 + j, 0x2502, faint); put_cp(x0 + RW - 1, y0 + j, 0x2502, faint); }
     put_text(x0 + RW / 2, y0 + RH / 2, "+", cy);
     for (int pass = 0; pass < 2; pass++) {
         int n = pass == 0 ? MAXROCK : MAXGEM;
@@ -746,8 +749,7 @@ static void render_hud(void) {
             if (l > 1) { nx /= l; ny /= l; }
             int rc = x0 + RW / 2 + (int)floorf(nx * 7.0f + 0.5f), rr = y0 + RH / 2 - (int)floorf(ny * 2.0f + 0.5f);
             if (rc <= x0 || rc >= x0 + RW - 1 || rr <= y0 || rr >= y0 + RH - 1) continue;
-            char t[2] = {pass == 0 ? (c[2] >= 0 ? 'o' : '.') : '$', 0};
-            put_text(rc, rr, t, pass == 0 ? COL(H_ROCK, 3) : cy);
+            put_cp(rc, rr, pass == 0 ? (c[2] >= 0 ? 0x25CF : 0xB7) : 0x25C6, pass == 0 ? COL(H_ROCK, 3) : cy);
         }
     }
 }
