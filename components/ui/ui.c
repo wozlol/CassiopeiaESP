@@ -2620,6 +2620,7 @@ bool ui_handle(a11_event_t *evp) {
     if (ev.down) gui_tap = false;
     if (ev.down && code == A11_HID_CAPS_LOCK) { set_caps(!caps); return state != UI_OFF; }
     if (!ev.down) return state != UI_OFF;
+    if (bl_dark && code != A11_KEY_BACKLIGHT && code != A11_KEY_ON && code != A11_KEY_OFF) { bl_dark = false; bright_idx = 0; apply_brightness(); redraw(); return true; }   // with the backlight off the first key only turns it on at the dimmest level, it is not typed
     if (state == UI_LOCK && code == A11_KEY_BACKLIGHT) { brightness_button(); redraw(); return true; }   // the brightness button works on the PIN screen too
     if (state == UI_LOCK) {
         // The Library and the loader are open from the PIN screen. The Library holds no keys, and the loader is open to anyone who holds the unit.
