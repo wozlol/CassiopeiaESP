@@ -30,6 +30,7 @@ const char *plat_save_dir(void);            // folder for the saves, NULL when t
 void plat_set_font(int idx);                // changes plat_cols and plat_rows
 int plat_font_count(void);
 void plat_quit(void);                       // back to Mode 1
+bool plat_launch(const char *project);      // restarts into another program by its project name, false if it is not installed
 void plat_power_off(void);                  // sleep
 void plat_bright(int step);                 // brightness up (1) or down (-1)
 void plat_log(const char *s);
@@ -44,6 +45,7 @@ void *plat_alloc(size_t n);                 // big arrays, from the 8 MB of extr
 #define K_ESC 41
 #define K_BKSP 42
 #define K_TAB 43
+#define K_CAPS 57
 #define K_SPACE 44
 #define K_MINUS 45
 #define K_EQUALS 46
@@ -68,7 +70,7 @@ static inline bool is_water(int t) { return t == T_SEA_SHALLOW || t == T_SEA || 
 #define NVIL 9              // villagers, the mole and the shopkeeper are two of them
 #define NFACTS_MAX 140
 #define MAXBLD 14
-typedef struct { int x, y, w, h; int kind; int col; int vil; int dx, dy; } Building;   // kind 0 house, 1 shop. dx, dy the cell in front of the door
+typedef struct { int x, y, w, h; int kind; int col; int vil; int dx, dy; } Building;   // kind 0 house, 1 shop, 2 the Asciiroids house, 3 the Scrabtris house. dx, dy the cell in front of the door
 #define MAXHOLES 48
 typedef struct { int16_t x, y; uint16_t day; } Hole;
 

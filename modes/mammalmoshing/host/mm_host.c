@@ -28,6 +28,7 @@ void plat_set_font(int idx) {
 int plat_font_count(void) { return 4; }
 static bool quit_asked;
 void plat_quit(void) { quit_asked = true; }
+bool plat_launch(const char *project) { (void)project; return false; }
 void plat_power_off(void) {}
 void plat_bright(int s) { (void)s; }
 void plat_log(const char *s) { fprintf(stderr, "%s\n", s); }
@@ -321,6 +322,24 @@ int main(int argc, char **argv) {
         Save before = SV; mm_init(); load_game(0);
         if (memcmp(before.bag, SV.bag, sizeof SV.bag) || before.money != SV.money || before.seed != SV.seed || before.magic != SV.magic || before.stretch != SV.stretch) { fprintf(stderr, "SAVE MISMATCH\n"); return 1; }
         printf("save and load agree\n");
+        return 0;
+    }
+    if (!strcmp(mode, "houses")) {   // the two game houses: roofs over the sky, the door question, and what happens when the program is not installed
+        plat_set_font(argc > 3 ? atoi(argv[3]) : 1); mm_init(); run(0.2f);
+        new_game(-1); set_time(0, argc > 4 ? (float)atof(argv[4]) : 12.0f, WX_CLEAR); run(0.3f);
+        for (int b = 0; b < W.nbld; b++) {
+            if (W.bld[b].kind < 2) continue;
+            const Building *bd = &W.bld[b];
+            SV.px = (float)(bd->x + 3); SV.py = (float)(bd->y + 2 + view_rows / 2); SV.face = 3; run(0.2f);
+            char nm[40]; snprintf(nm, sizeof nm, "house%d_roof_in_sky", bd->kind); shot(dir, nm);
+            SV.px = (float)bd->dx; SV.py = (float)bd->dy; SV.face = 3; run(0.2f);
+            snprintf(nm, sizeof nm, "house%d_door", bd->kind); shot(dir, nm);
+            bot_tap(K_SPACE); run(0.2f);
+            snprintf(nm, sizeof nm, "house%d_ask", bd->kind); shot(dir, nm);
+            bot_tap(K_ENTER); run(0.2f);
+            snprintf(nm, sizeof nm, "house%d_after", bd->kind); shot(dir, nm);
+            printf("kind %d state %d\n", bd->kind, (int)state);
+        }
         return 0;
     }
     if (!strcmp(mode, "isle")) {

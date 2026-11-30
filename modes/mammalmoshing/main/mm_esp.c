@@ -87,6 +87,7 @@ void plat_present(const Cell *c) {
 void plat_quit(void) {
     if (!app_switch("mode1")) launcher_guard_go_loader();
 }
+bool plat_launch(const char *project) { return app_switch(project); }
 void plat_power_off(void) {
     mm_flush();
     display_sleep(true);

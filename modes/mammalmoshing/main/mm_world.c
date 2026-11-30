@@ -35,10 +35,11 @@ static float noise2(float x, float y, float cell, uint32_t salt) {
     return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty;
 }
 
+static const int DX4[4] = {1, -1, 0, 0}, DY4[4] = {0, 0, 1, -1};
 static inline bool inb(int x, int y) { return x >= 0 && y >= 0 && x < MAP_W && y < MAP_H; }
 static inline bool land_t(int t) { return t == T_GRASS || t == T_FOREST || t == T_SAND || t == T_DIRT || t == T_STONE; }
 static inline bool blocking_obj(int o) {
-    return o == O_OAK || o == O_PINE || o == O_BIRCH || o == O_BUSH || o == O_ROCK || o == O_BOULDER || o == O_STUMP || o == O_LAMP || o == O_SIGN || o == O_BLD || o == O_DOOR || o == O_SHOPDOOR;
+    return o == O_OAK || o == O_PINE || o == O_BIRCH || o == O_BOULDER || o == O_STUMP || o == O_LAMP || o == O_SIGN || o == O_BLD || o == O_DOOR || o == O_SHOPDOOR;   // bushes and small rocks are walked over
 }
 
 bool walkable(int x, int y) {
@@ -46,6 +47,35 @@ bool walkable(int x, int y) {
     int t = W.g[y][x];
     if (is_water(t)) return false;
     return !blocking_obj(W.o[y][x]);
+}
+// Would a blocking thing at x,y cut the walkable cells around it apart? The walkable cells beside it must still reach each other
+// without crossing it, within a small window. This keeps narrow paths and beach strips open.
+static bool pinches(int x, int y) {
+    int nx_[4], ny_[4], n = 0;
+    for (int d = 0; d < 4; d++) {
+        int ax = x + DX4[d], ay = y + DY4[d];
+        if (inb(ax, ay) && walkable(ax, ay)) { nx_[n] = ax; ny_[n] = ay; n++; }
+    }
+    if (n < 2) return false;
+    enum { WX = 10, WY = 5, WW = 2 * WX + 1, WH = 2 * WY + 1 };
+    uint8_t seen[WH][WW];
+    int16_t q[WH * WW];
+    memset(seen, 0, sizeof seen);
+    int qh = 0, qt = 0;
+    seen[ny_[0] - y + WY][nx_[0] - x + WX] = 1;
+    q[qt++] = (int16_t)((ny_[0] - y + WY) * WW + (nx_[0] - x + WX));
+    while (qh < qt) {
+        int c = q[qh++], cx = c % WW - WX + x, cy = c / WW - WY + y;
+        for (int d = 0; d < 4; d++) {
+            int ax = cx + DX4[d], ay = cy + DY4[d];
+            int wx = ax - x + WX, wy = ay - y + WY;
+            if (wx < 0 || wy < 0 || wx >= WW || wy >= WH || seen[wy][wx]) continue;
+            if ((ax == x && ay == y) || !inb(ax, ay) || !walkable(ax, ay)) continue;
+            seen[wy][wx] = 1; q[qt++] = (int16_t)(wy * WW + wx);
+        }
+    }
+    for (int i = 1; i < n; i++) if (!seen[ny_[i] - y + WY][nx_[i] - x + WX]) return true;
+    return false;
 }
 bool near_type(int x, int y, int r, int type) {
     for (int yy = y - r; yy <= y + r; yy++) for (int xx = x - r * 2; xx <= x + r * 2; xx++) if (inb(xx, yy) && W.g[yy][xx] == type) return true;
@@ -235,7 +265,7 @@ static void put_building(int idx, int x, int y, int w, int h, int kind, int col)
     b->x = x; b->y = y; b->w = w; b->h = h; b->kind = kind; b->col = col; b->vil = -1;
     for (int yy = y; yy < y + h; yy++) for (int xx = x; xx < x + w; xx++) W.o[yy][xx] = O_BLD;
     int dx = x + w / 2, dy = y + h - 1;
-    W.o[dy][dx] = kind == 1 ? O_SHOPDOOR : O_DOOR;
+    W.o[dy][dx] = kind == 1 ? O_SHOPDOOR : O_DOOR;   // kinds 2 and 3 are the Asciiroids and Scrabtris houses, their door is a plain door
     b->dx = dx; b->dy = dy + 1;
     // a doormat of dirt in front
     for (int xx = dx - 1; xx <= dx + 1; xx++) if (inb(xx, dy + 1) && land_t(W.g[dy + 1][xx]) && W.g[dy + 1][xx] != T_STONE) W.g[dy + 1][xx] = T_DIRT;
@@ -266,8 +296,10 @@ static void place_buildings(void) {
     int sw = 9, sh = 4;
     int sx = W.plaza_x - sw / 2, sy = W.plaza_y - 4 - sh;
     put_building(W.nbld++, sx, sy, sw, sh, 1, 0);
-    // houses, spread out: each one is the best of a handful of tries, the farthest from the others
-    for (int i = 0; i < NVIL - 1; i++) {
+    // The Asciiroids house and the Scrabtris house, then the villagers' houses. Each one is the best of a handful of tries, the farthest from the others.
+    for (int j = 0; j < NVIL - 1 + 2; j++) {
+        int kind = j < 2 ? 2 + j : 0, i = j - 2;
+        bool near_plaza = j < 4;   // the two game houses and the first two homes stay fairly close to the plaza
         int bx = -1, by = -1;
         float bestscore = -1;
         for (int t = 0; t < 400; t++) {
@@ -276,19 +308,19 @@ static void place_buildings(void) {
             if (!footprint_ok(x, y, w, h, 3, 2)) continue;
             float dp = mdist((float)(x + w / 2), (float)(y + h), (float)W.plaza_x, (float)W.plaza_y);
             if (dp < 9) continue;
+            if (kind && dp > 22) continue;
             float md = 1e9f;
             for (int b = 0; b < W.nbld; b++) { float d = mdist((float)(x + w / 2), (float)y, (float)(W.bld[b].x + W.bld[b].w / 2), (float)W.bld[b].y); if (d < md) md = d; }
-            float score = md + (i < 2 ? -dp * 0.6f : 0) + gf() * 4;   // the first two stay fairly close to the plaza
+            float score = md + (near_plaza ? -dp * 0.6f : 0) + gf() * 4;
             if (score > bestscore) { bestscore = score; bx = x; by = y; }
         }
         if (bx < 0) continue;
-        put_building(W.nbld++, bx, by, 7, 4, 0, i);
+        put_building(W.nbld++, bx, by, 7, 4, kind, kind ? 0 : i);
     }
 }
 
 // ---------- paths, and bridges where they cross water ----------
 #define NST (MAP_W * MAP_H * 4)
-static const int DX4[4] = {1, -1, 0, 0}, DY4[4] = {0, 0, 1, -1};
 static uint16_t *dist_; static uint16_t *prev_; static uint32_t *heap_; static int heap_n, heap_cap;
 static void hpush(uint32_t k) {
     if (heap_n >= heap_cap) return;
@@ -370,7 +402,7 @@ static bool bridge_near(int x, int y, float r) {
         if (inb(xx, yy) && W.g[yy][xx] == T_BRIDGE && mdist((float)xx, (float)yy, (float)x, (float)y) < r) return true;
     return false;
 }
-static bool lamp_spot(int x, int y) { return inb(x, y) && land_t(W.g[y][x]) && W.o[y][x] == O_NONE && W.g[y][x] != T_DIRT; }
+static bool lamp_spot(int x, int y) { return inb(x, y) && land_t(W.g[y][x]) && W.o[y][x] == O_NONE && W.g[y][x] != T_DIRT && !pinches(x, y); }
 static void extra_bridges(void) {
     typedef struct { int x, y, run; bool horiz; } Cand;
     Cand *c = plat_alloc(sizeof(Cand) * 4000);
@@ -593,6 +625,22 @@ static void unblock(void) {
     }
 }
 
+// Anything that pinches a narrow way shut is taken away, trees and boulders first so a lamp post is kept when it can be.
+static void unpinch(void) {
+    for (int pass = 0; pass < 6; pass++) {
+        int changed = 0;
+        for (int tier = 0; tier < 2; tier++)
+            for (int y = 1; y < MAP_H - 1; y++) for (int x = 1; x < MAP_W - 1; x++) {
+                int o = W.o[y][x];
+                bool post = o == O_LAMP || o == O_SIGN;
+                if (!blocking_obj(o) || o == O_BLD || o == O_DOOR || o == O_SHOPDOOR || is_water(W.g[y][x])) continue;
+                if (post != (tier == 1)) continue;
+                if (pinches(x, y)) { W.o[y][x] = O_NONE; changed++; }
+            }
+        if (!changed) break;
+    }
+}
+
 static void make_skyline(void) {
     float p1 = gf() * 6.28f, p2 = gf() * 6.28f, p3 = gf() * 6.28f;
     for (int i = 0; i < 160; i++) {
@@ -639,10 +687,13 @@ static bool gen_once(uint32_t seed, int attempt, bool last) {
     make_pit();
     scatter_objects();
     if (reach_) unblock();
+    unpinch();
     // a ring of trees along the edge of the map, so the town has a visible edge
     for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) if ((x == 0 || y == 0 || x == MAP_W - 1 || y == MAP_H - 1) && !is_water(W.g[y][x])) { W.o[y][x] = O_PINE; if (W.g[y][x] == T_GRASS) W.g[y][x] = T_FOREST; }
     make_skyline();
-    bool ok = W.nbld >= NVIL && reach_;
+    int nhouse = 0, ngame = 0;
+    for (int b = 0; b < W.nbld; b++) { if (W.bld[b].kind == 0) nhouse++; else if (W.bld[b].kind >= 2) ngame++; }
+    bool ok = nhouse >= NVIL - 1 && ngame == 2 && reach_;
     if (reach_) {
         memset(reach_, 0, MAP_W * MAP_H);
         flood(W.plaza_x, W.plaza_y + 1);
@@ -732,6 +783,7 @@ void island_generate(uint32_t seed, const IsleGen *p) {
             }
             if (!changed) break;
         }
+        unpinch();
         memset(reach_, 0, MAP_W * MAP_H);
         flood(W.dock_x, W.dock_y);
         for (int y = 1; y < MAP_H - 1; y++) for (int x = 1; x < MAP_W - 1; x++) if (walkable(x, y) && !reach_[y * MAP_W + x]) W.o[y][x] = O_BOULDER;

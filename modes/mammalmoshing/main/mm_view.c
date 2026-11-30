@@ -177,22 +177,27 @@ static void object_tile(int x, int y, Tile *k, float t) {
 static const uint16_t ROOF[8] = {C3(204, 74, 62), C3(76, 116, 206), C3(224, 182, 62), C3(94, 164, 94), C3(184, 94, 172), C3(232, 134, 62), C3(72, 172, 172), C3(204, 124, 144)};
 static const char *const HOUSE[4] = {" ^^^^^ ", "rrrrrrr", "wgwwwgw", "wwwkwww"};
 static const char *const SHOPS[4] = {" ^^^^^^^ ", "rr#SHOP#r", "aAaAaAaAa", "wgwwkwwgw"};
-static void draw_buildings(int vr0) {
+static const char *const HANGAR[4] = {" ^^^^^ ", "zzzRzzz", "mpmmmpm", "mmmkmmm"};   // the Asciiroids house, a star field with a rocket over steel walls
+static const char *const LETTERS[4] = {" ^^^^^ ", "ttttttt", "qgqqqgq", "qqqkqqq"};   // the Scrabtris house, a row of letter tiles over tiled walls
+static const uint16_t TILEC[7] = {C3(236, 96, 84), C3(240, 170, 70), C3(238, 214, 84), C3(104, 190, 96), C3(84, 172, 226), C3(150, 120, 220), C3(226, 120, 182)};
+static void draw_buildings(int vr0, int skyh) {
     for (int b = 0; b < W.nbld; b++) {
         const Building *bd = &W.bld[b];
-        const char *const *tpl = bd->kind == 1 ? SHOPS : HOUSE;
-        uint16_t roof = bd->kind == 1 ? C3(214, 90, 70) : ROOF[bd->col & 7];
+        const char *const *tpl = bd->kind == 1 ? SHOPS : bd->kind == 2 ? HANGAR : bd->kind == 3 ? LETTERS : HOUSE;
+        uint16_t roof = bd->kind == 1 ? C3(214, 90, 70) : bd->kind == 2 ? C3(60, 66, 140) : bd->kind == 3 ? C3(226, 124, 60) : ROOF[bd->col & 7];
         bool lit_win = bd->kind == 1 ? (VIL[1].state != 0 && SKY.night > 0.3f) : house_lit(b);
         for (int r = 0; r < bd->h; r++) for (int c = 0; c < bd->w; c++) {
             int wx = bd->x + c, wy = bd->y + r, vx = wx - cam_x, vy = wy - cam_y;
-            if (vx < 0 || vy < 0 || vx >= view_cols || vy >= view_rows) continue;
+            // A roof that reaches above the top of the ground view is drawn on over the sky, so the buildings stand up into it.
+            if (vx < 0 || vy < -skyh || vx >= view_cols || vy >= view_rows) continue;
             char ty = tpl[r][c];
-            int g = glow[vy * view_cols + vx];
+            int g = vy < 0 ? 0 : glow[vy * view_cols + vx];
             Tile gt = ground_tile(wx, wy, 0);
+            if (vy < 0) gt.bg = CB[(vr0 + vy) * cols + vx].bg;   // over the sky the half block sits on the sky colour
             uint16_t fg = 0, bg = 0; uint16_t cp = ' ';
             switch (ty) {
                 case ' ': continue;
-                case '^': cp = 0x2584; fg = shade(roof, g); bg = shade(gt.bg, g); break;
+                case '^': cp = 0x2584; fg = shade(roof, g); bg = vy < 0 ? gt.bg : shade(gt.bg, g); break;
                 case 'r': bg = shade(r == 1 ? scale(roof, 100) : roof, g); fg = shade(scale(roof, 80), g); cp = (c + r) & 1 ? 0x2592 : ' '; break;
                 case '#': bg = shade(roof, g); fg = C3(0, 0, 0); cp = ' '; break;
                 case 'S': case 'H': case 'O': case 'P': bg = shade(roof, g); fg = shade(C3(255, 252, 240), g); cp = (uint16_t)ty; break;
@@ -203,6 +208,12 @@ static void draw_buildings(int vr0) {
                     if (lit_win) { fg = lit_glow(C3(255, 240, 180)); cp = 0x253C; }
                     break;
                 case 'k': bg = shade(C3(120, 78, 40), g); fg = shade(C3(238, 206, 90), g); cp = 0x2022; break;
+                case 'z': { uint32_t h = hash32((uint32_t)(wx * 31 + wy), 77); bg = shade(C3(24, 26, 62), g); fg = shade(C3(236, 236, 200), g); cp = h % 3 == 0 ? '*' : h % 5 == 0 ? '.' : ' '; break; }
+                case 'R': bg = shade(C3(24, 26, 62), g); fg = shade(C3(250, 250, 250), g); cp = 0x25B2; break;
+                case 'm': bg = shade(C3(112, 120, 138), g); fg = shade(C3(88, 96, 114), g); cp = (c + r) & 1 ? 0x2591 : ' '; break;
+                case 'p': bg = lit_win ? lit_glow(C3(150, 230, 255)) : shade(C3(40, 56, 96), g); fg = lit_win ? lit_glow(C3(235, 252, 255)) : shade(C3(120, 150, 200), g); cp = 'O'; break;
+                case 'q': bg = shade(C3(238, 226, 190), g); fg = shade(C3(208, 190, 150), g); cp = (c + r) % 2 ? 0x2592 : ' '; break;
+                case 't': bg = shade(TILEC[c % 7], g); fg = shade(C3(40, 30, 24), g); cp = (uint16_t)"LETTERS"[c % 7]; break;
                 default: continue;
             }
             put(CB, cols, rows, vr0 + vy, vx, cp, fg, bg, 0);
@@ -708,8 +719,8 @@ static void draw_guide(void) {
 static void draw_help(void) {
     panel_screen("How to Play", NULL);
     static const char *const L[][2] = {
-        {"Arrows", "walk, and turn to face something"}, {"Space", "use the tool, talk, read a sign"}, {"Tab, Ctrl", "next tool, or press 1 Net, 2 Rod, 3 Shovel"},
-        {"Shift", "tiptoe, animals notice you later"}, {"b g e", "bag, field guide, periodic table"}, {"Esc", "shows the top and bottom until you move, Esc again or m opens the menu"},
+        {"Arrows", "walk, and turn to face something"}, {"Space", "use the tool, talk, read a sign"}, {"Ctrl", "next tool, or press 1 Net, 2 Rod, 3 Shovel"},
+        {"Shift Caps", "tiptoe, animals notice you later. Caps Lock keeps it on"}, {"Tab b g e", "bag (Tab or b), field guide (g), periodic table (e)"}, {"Esc", "shows the top and bottom until you move, Esc again or m opens the menu"},
         {"Net", "sneak up, then swing. Wait still and crows come close"}, {"Rod", "face water and cast, press Space at the !"},
         {"", "then hold Space to reel, let go when it pulls"}, {"Shovel", "dig where the ground glints for an element"},
         {"Shop", "sell when the bag is full, and buy a bigger bag or the Magic Bag"},
@@ -777,7 +788,7 @@ static void draw_play(float t) {
     if (shown) draw_hud(skyh);
     build_glow();
     draw_ground(skyh, t);
-    draw_buildings(skyh);
+    draw_buildings(skyh, skyh);
     draw_critters(skyh, t);
     draw_villagers(skyh);
     draw_tool_effects(skyh, t);

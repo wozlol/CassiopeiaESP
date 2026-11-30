@@ -8,9 +8,9 @@ A silent ASCII town game for the cyberdeck. Catch bugs, reptiles, amphibians, sm
 |---|---|
 | Arrows | Walk and turn |
 | Space or Enter | Use the tool, talk, read a sign |
-| Tab, Ctrl, 1, 2, 3 | Net, Rod, Shovel. Ctrl pressed and let go on its own picks the next tool. The top and bottom show for a moment so you see which tool you hold, even over a message |
-| Shift | Tiptoe, animals notice you later |
-| b, g, e | Bag, Field Guide, Periodic Table |
+| Ctrl, 1, 2, 3 | Net, Rod, Shovel. Ctrl pressed and let go on its own picks the next tool. The top and bottom show for a moment so you see which tool you hold, even over a message |
+| Shift, Caps Lock | Tiptoe, animals notice you later. Caps Lock keeps tiptoe on until pressed again, it is not saved |
+| Tab, b, g, e | Bag (Tab or b, Tab again closes it), Field Guide, Periodic Table |
 | Esc | Shows the top and bottom until you move again, they are normally away. Esc again opens the menu. A rod line in the water is reeled in first |
 | m | Menu (bag, guide, table, How to Play, text size, save and title, Mode 1) |
 | x | Stretch the Magic Bag, normal, double, four times |
@@ -23,6 +23,10 @@ Top and bottom: the date, weather, acorns and bag size at the top and the tools 
 Magic Bag: 5000 acorns at the shop (key w in the shop). It doubles or quadruples the bag you already have, the bag upgrades still count. Press x anywhere in the town or in the bag screen. Going smaller stops at the first size the contents still fit in.
 
 Magic islands: a boat floats beside the beach nearest the plaza. Face it and press Space for three islands, new every time, out of five kinds (coral reef, volcano, frozen, jungle, desert). The trip takes 2.4 seconds each way. An island is about 50 cells wide, has 12 glints that always hold an element, two creatures that live nowhere else and more of the rare creatures of its kind. Its favorite eight elements turn up most. There is no shop and no villager on an island. Sail home from the island's boat. Islands are made when you arrive and are never saved. What is in your bag is saved, and a save made while away puts you back on the home beach at the boat.
+
+Game houses: two houses near the plaza, a starfield one for Asciiroids III and a letter tile one for Scrabtris. Face the door and press Space, answer Go in. The town is saved, then the cyberdeck restarts into that program. If the program is not in a slot a message says nobody is home. Each program's own Esc returns to Mode 1.
+
+Walking: bushes and small rocks are walked over, trees, boulders, stumps, lamp posts and houses block. The generator takes away any tree, boulder, stump or lamp post that would shut a narrow way, such as a beach strip, so every piece of ground stays reachable. A roof that rises above the top of the ground view is drawn over the sky.
 
 Net: sneak up, swing at the facing side. An animal only notices you while you are moving. Stand still and crows walk over. Rod: face water within 2 cells, Space casts, Space at the `!`, then hold Space to reel and let go when the line shows the fish pulling. Shovel: the mole gives it on the first talk. Dig where the ground glints, a glint always holds an element.
 
@@ -43,6 +47,7 @@ Build gives `build/mammalmoshing.bin` (about 1.1 MB, a slot holds 2.5 MB). Put i
 | `main/mm_save.c` | Save files with checksum, temporary file then rename |
 | `main/mm_esp.c` | Cyberdeck side: screen, keys, SD card, sleep |
 | `host/mm_host.c` | Mac side: pictures, bot, terminal play |
+| `host/pinchcheck.c` | Counts objects that shut a narrow way, 0 in 200 towns |
 
 ## Numbers
 

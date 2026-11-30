@@ -19,6 +19,7 @@ int bag_sel, shop_sel, guide_tab, guide_sel, elem_z = 1, title_sel, menu_sel;
 int view_cols = 60, view_rows = 15;
 float tsim;
 bool sneaking;
+static bool sneak_lock;   // Caps Lock keeps you on tiptoe, it is not saved
 Popup POP;
 int confirm_slot;
 int new_item_flash;
@@ -224,6 +225,7 @@ static bool vil_awake(const Vil *v) {
 bool vil_visible(int i) { return VIL[i].state != 0; }
 bool house_lit(int b) {
     if (SKY.night < 0.3f && SKY.wx != WX_STORM) return false;
+    if (W.bld[b].kind >= 2) return true;   // the game houses glow all night
     for (int i = 0; i < nvil; i++) if (VIL[i].house == b) { return VIL[i].state == 0 ? !VIL[i].shop && (SKY.hour < 23.5f && SKY.hour > 17.0f ? true : VIL[i].night) : false; }
     return false;
 }
@@ -888,7 +890,7 @@ static int pop_key(uint16_t hid) {
     return -1;
 }
 
-enum { M_RESUME = 1, M_BAG, M_GUIDE, M_ELEM, M_TEXT, M_TITLE, M_MODE1, S_ALL1, S_EVERY, S_BAG, M_HELP, S_MAGIC };
+enum { M_RESUME = 1, M_BAG, M_GUIDE, M_ELEM, M_TEXT, M_TITLE, M_MODE1, S_ALL1, S_EVERY, S_BAG, M_HELP, S_MAGIC, G_ASCII = 60, G_SCRAB };
 static void open_menu(void) {
     pop_begin("Menu");
     pop_add("b", "Bag", M_BAG); pop_add("g", "Field Guide", M_GUIDE); pop_add("e", "Periodic Table", M_ELEM); pop_add("t", "Text Size", M_TEXT);
@@ -965,6 +967,7 @@ static int villager_in_front(void) {
     return best;
 }
 static void open_boat(void);
+static void open_game_door(int kind);
 static void do_action(void) {
     if (SWG.kind) return;
     if (FS.st == FS_NONE || SV.tool != TOOL_ROD) {
@@ -979,6 +982,7 @@ static void do_action(void) {
                 return;
             }
             if (W.o[fy][fx] == O_DOOR) {
+                for (int b = 0; b < W.nbld; b++) if (W.bld[b].dx == fx && W.bld[b].dy == fy + 1 && W.bld[b].kind >= 2) { open_game_door(W.bld[b].kind); return; }
                 for (int b = 0; b < W.nbld; b++) if (W.bld[b].dx == fx && W.bld[b].dy == fy + 1 && W.bld[b].vil >= 0) {
                     Vil *vv = &VIL[W.bld[b].vil];
                     if (vv->state == 0) { sayf("%s is %s.", vv->name, vil_awake(vv) ? "out" : "asleep. Zzz"); return; }
@@ -1013,7 +1017,7 @@ static int want_dir(void) {
     return -1;
 }
 static void player_update(float dt) {
-    sneaking = plat_down(K_LSHIFT) || plat_down(229);
+    sneaking = sneak_lock || plat_down(K_LSHIFT) || plat_down(229);
     step_t -= dt;
     if (moved_recent > 0) moved_recent -= dt;
     int d = want_dir();
@@ -1063,6 +1067,17 @@ static void reset_scene(void) {
     ndir = 0; step_t = 0; idle_time = 0; moved_recent = 0;
     update_camera();
     populate();
+}
+// The two game houses. Going in saves the town first, then the cyberdeck restarts into the game.
+static void open_game_door(int kind) {
+    pop_begin(kind == 2 ? "Asciiroids III" : "Scrabtris");
+    pop_add("g", "Go in, the town is saved first", kind == 2 ? G_ASCII : G_SCRAB);
+    pop_add("n", "Not now", M_RESUME);
+    state = ST_MENU;
+}
+static void go_in(const char *project, const char *name) {
+    mm_flush();
+    if (!plat_launch(project)) { sayf("Nobody is home. %s is not installed in a slot.", name); state = ST_PLAY; }
 }
 static void open_boat(void) {
     if (isle_theme >= 0) {
@@ -1122,7 +1137,8 @@ static void arrive_home(void) {
 
 // ---------- starting and loading ----------
 static void setup_after_world(void) {
-    isle_theme = -1; isle_name[0] = 0; hud_pin = false; tool_flash = 0;
+    isle_theme = -1; isle_name[0] = 0; hud_pin = false; tool_flash = 0; sneak_lock = false;
+    if (!walkable(px_(), py_())) { SV.px = (float)W.plaza_x; SV.py = (float)(W.plaza_y + 1); }   // an older save whose spot is now a tree
     init_villagers();
     npit_species = 0;
     static const char *const PN[] = {"Field Mouse", "Meadow Vole", "Common Shrew", "Harvest Mouse", "Hazel Dormouse", "Hedgehog", "Chipmunk", "Least Weasel", "Pika", "Star-nosed Mole", "Opossum"};
@@ -1226,6 +1242,8 @@ static void apply_menu(int id) {
         case M_GUIDE: state = ST_GUIDE; break;
         case M_ELEM: state = ST_ELEM; break;
         case M_HELP: state = ST_HELP; break;
+        case G_ASCII: go_in("asciiroids-iii", "Asciiroids III"); if (state == ST_MENU) state = ST_PLAY; break;
+        case G_SCRAB: go_in("scrabtris", "Scrabtris"); if (state == ST_MENU) state = ST_PLAY; break;
         case B_HOME: sail_begin(1, 0); break;
         case B_ISLE0: case B_ISLE0 + 1: case B_ISLE0 + 2: sail_begin(0, id - B_ISLE0); break;
         case M_TEXT: plat_set_font((plat_font + 1) % 3); view_cols = plat_cols; view_rows = plat_rows - sky_rows(plat_rows); update_camera(); state = ST_PLAY; sayf("Text size %d of 3.", plat_font + 1); break;
@@ -1311,7 +1329,8 @@ void mm_key(uint16_t hid, bool down) {
                 if (idle_time > 0.12f && FS.st != FS_FIGHT) step_t = 0;
             }
             else if (hid == K_SPACE || hid == K_ENTER) { if (FS.st != FS_FIGHT) do_action(); }
-            else if (hid == K_TAB) next_tool();
+            else if (hid == K_TAB) { build_bag_list(); state = ST_BAG; }
+            else if (hid == K_CAPS) { sneak_lock = !sneak_lock; say(sneak_lock ? "Tiptoe is locked on." : "Tiptoe is off."); }
             else if (hid == K_1) set_tool(TOOL_NET);
             else if (hid == K_1 + 1) set_tool(TOOL_ROD);
             else if (hid == K_1 + 2) set_tool(TOOL_SHOVEL);
@@ -1342,7 +1361,7 @@ void mm_key(uint16_t hid, bool down) {
             break;
         }
         case ST_BAG:
-            if (hid == K_ESC || ch == 'b') state = ST_PLAY;
+            if (hid == K_ESC || hid == K_TAB || ch == 'b') state = ST_PLAY;
             else if (ch == 'x') bag_stretch_next();
             else if (hid == K_UP) { if (nbag) bag_sel = bag_sel > 0 ? bag_sel - 1 : nbag - 1; }
             else if (hid == K_DOWN) { if (nbag) bag_sel = bag_sel + 1 < nbag ? bag_sel + 1 : 0; }
