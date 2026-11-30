@@ -683,7 +683,7 @@ static void draw_screen(void) {
     }
     snprintf(b, sizeof b, "Files  %.200s", cwd + strlen(ROOT));
     header(b);
-    const char *hint = state == ST_POPUP ? "Enter picks  Esc closes" : "Enter open  Esc up  m menu";   // the rest of the keys are in the menu
+    const char *hint = state == ST_POPUP ? "Enter picks  Esc closes" : "Enter open  d delete  Esc up  m menu";
     last_foot_n = foot_n_for(hint);
     int visible = rows - 1 - last_foot_n;
     fix_top(bsel, &btop, visible, nents);
@@ -800,8 +800,8 @@ static void key_list(uint16_t code) {
         msg_show("%s", m);
     }
     else if (c == 'e') { ejected = true; sdcard_unmount(); nc_sel = 0; state = ST_NOCARD; }   // lets go of the card so it can be taken out safely
-    else if (code == HID_ESC || code == HID_BACKSPACE) go_up();
-    else if (c == 'd' && nents) {
+    else if (code == HID_ESC || (code == HID_BACKSPACE && !ctrl)) go_up();
+    else if ((c == 'd' || (ctrl && code == HID_BACKSPACE)) && nents) {
         snprintf(del_name, sizeof del_name, "%s", ents[bsel].name);
         snprintf(del_path, sizeof del_path, "%.255s/%.63s", cwd, ents[bsel].name);
         del_dir = ents[bsel].dir;
