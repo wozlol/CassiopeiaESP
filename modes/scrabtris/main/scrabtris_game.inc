@@ -86,7 +86,21 @@ static void place_at_spawn(Piece *p) {
 static void queue_fill(void) { for (int i = 0; i < 3; i++) make_piece(&nextq[i]); }
 static bool grounded(void) { return !fits(&cur, cur.rot, cur.px, cur.py + 1); }
 static void touch_lock(void) { if (lock_resets < 12 && grounded()) { lock_t = 0; lock_resets++; } }
+// The piece is drawn part way down to its next row while it waits to fall. If it is more than half way, it already looks like it is in the lower row,
+// so a push sideways, a turn or a flip counts it as there. That way a piece that has visibly passed the top of its neighbour goes in under it, and never
+// snaps back up and over.
+static float cur_iv(void) {
+    float iv = fall_interval();
+    if (held_down && !soft_block && iv > SOFT_DROP) iv = SOFT_DROP;
+    return iv;
+}
+static void settle_if_past_half(void) {
+    if (phase != PH_DROP) return;
+    float iv = cur_iv();
+    if (fall_t >= 0.5f * iv && fits(&cur, cur.rot, cur.px, cur.py + 1)) { cur.py++; fall_t = fmaxf(0, fall_t - iv); }
+}
 static bool try_move(int dx) {
+    settle_if_past_half();
     if (fits(&cur, cur.rot, cur.px + dx, cur.py)) {
         cur.px = (int8_t)(cur.px + dx);
         slide_x = clampf(slide_x - dx * CELL * anim_scale(), -1.6f * CELL, 1.6f * CELL);   // the piece glides into the new place, less as the game speeds up
@@ -101,14 +115,23 @@ static bool try_move(int dx) {
     }
     return false;
 }
+// Turning never lifts a piece up and over things. A piece that grows taller grows downward, one that gets shorter drops to the bottom of where it was.
+// Only the floor can raise it, and only as far as it takes to clear the floor. A turn that does not fit is nudged sideways or down, or does not happen.
 static bool try_rotate(int dir) {
+    settle_if_past_half();
     const Shape *s = &shapes[cur.shape];
     int nr = (cur.rot + (dir > 0 ? 1 : 3)) & 3;
-    int nx = cur.px + ((int)s->w[cur.rot] - (int)s->w[nr]) / 2, ny = cur.py + ((int)s->h[cur.rot] - (int)s->h[nr]) / 2;
-    static const int8_t KX[] = {0, -1, 1, -2, 2}, KY[] = {0, 1};   // a piece that does not fit is nudged sideways or down under things, never lifted over them
-    for (int ky = 0; ky < 2; ky++) for (int kx = 0; kx < 5; kx++) {
-        if (fits(&cur, nr, nx + KX[kx], ny + KY[ky])) {
-            cur.rot = (uint8_t)nr; cur.px = (int8_t)(nx + KX[kx]); cur.py = (int8_t)(ny + KY[ky]);
+    int ho = s->h[cur.rot], hn = s->h[nr];
+    int nx = cur.px + ((int)s->w[cur.rot] - (int)s->w[nr]) / 2;
+    int ny_opts[2], nopt = 0;
+    if (hn < ho) ny_opts[nopt++] = cur.py + (ho - hn);
+    ny_opts[nopt++] = cur.py;
+    static const int8_t KX[] = {0, -1, 1, -2, 2}, KY[] = {0, 1};
+    for (int oi = 0; oi < nopt; oi++) for (int ky = 0; ky < 2; ky++) for (int kx = 0; kx < 5; kx++) {
+        int y = ny_opts[oi] + KY[ky];
+        if (y + hn > BROWS) y = BROWS - hn;   // the floor, and nothing else, may lift it
+        if (fits(&cur, nr, nx + KX[kx], y)) {
+            cur.rot = (uint8_t)nr; cur.px = (int8_t)(nx + KX[kx]); cur.py = (int8_t)y;
             rot_flash = 1.0f;
             touch_lock();
             return true;
@@ -121,6 +144,7 @@ static bool try_rotate(int dir) {
 // A mirror image of a shape is another shape in the list, found by matching the cells, and every letter travels with its block.
 static bool piece_flip(void) {
     if (cur.bomb) return false;
+    settle_if_past_half();
     const Shape *s = &shapes[cur.shape];
     int n = s->n, w = s->w[cur.rot], h = s->h[cur.rot], mx[6], my[6];
     uint64_t want = 0;

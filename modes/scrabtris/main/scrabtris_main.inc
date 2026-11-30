@@ -332,7 +332,27 @@ int main(int argc, char **argv) {
       bool r1 = try_move(1) && cur.px == 3 && cur.py == 6;
       cur.px = 2; cur.py = 5; board[6][3].ch = 'B';
       bool r2 = !try_move(1) && cur.px == 2 && cur.py == 5;
+      // a piece that has visibly sunk past half a row counts as in the lower row: with a block beside the lower row it stays low, never over the top of it
+      cur.px = 2; cur.py = 5; board[6][3].ch = 'B'; board[7][3].ch = 'B'; board[5][3].ch = 0; fall_t = 0.9f * cur_iv();
+      bool r3 = !try_move(1) && cur.px == 2 && cur.py == 6;
+      printf("past half a row: it settles into the lower row and is blocked there, not carried over the top %s\n", r3 ? "ok" : "BAD");
       printf("slip: sideways into a block with room under it goes under %s, with no room it stays and never goes up %s\n", r1 ? "ok" : "BAD", r2 ? "ok" : "BAD");
+      game_reset(false); }
+    { // does any key ever move a piece UP? try every move, turn and flip on random boards and count the ones that lift the piece
+      long ups_move = 0, ups_turn = 0, ups_flip = 0, tried = 0, ups_turn_floor = 0;
+      for (int k = 0; k < 40000; k++) {
+        game_reset(false); memset(board, 0, sizeof board);
+        for (int y = 6; y < BROWS; y++) for (int x = 0; x < bw; x++) if (irange(0, 99) < 38) board[y][x] = (Cell){'A', 2, 0, 0, 0};
+        Piece p; make_piece(&p); if (p.bomb) continue; cur = p;
+        cur.px = (int8_t)irange(0, bw - 1); cur.py = (int8_t)irange(0, 10);
+        if (!fits(&cur, cur.rot, cur.px, cur.py)) continue;
+        tried++;
+        int y0 = cur.py; Piece save = cur;
+        try_move(irange(0, 1) ? 1 : -1); if (cur.py < y0) ups_move++;
+        cur = save; try_rotate(irange(0, 1) ? 1 : -1); if (cur.py < y0) { ups_turn++; if (cur.py + shapes[cur.shape].h[cur.rot] >= BROWS) ups_turn_floor++; }
+        cur = save; piece_flip(); if (cur.py < y0) ups_flip++;
+      }
+      printf("lift test over %ld random situations: moves that lifted the piece %ld, turns %ld (of those %ld next to the floor), flips %ld\n", tried, ups_move, ups_turn, ups_turn_floor, ups_flip);
       game_reset(false); }
     { // the - key: a vertical piece of 6, spelling nothing, not again for 10 pieces. And a full row and a word that cross both clear in the same pass.
       game_reset(false); long_wait = 0;
