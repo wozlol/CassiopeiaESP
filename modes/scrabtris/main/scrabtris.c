@@ -542,6 +542,25 @@ static uint8_t tile_bits[SH / 16][BG_NT][32];            // which numbers each 3
 static inline bool is_sky(int x, int y) { return x >= 0 && x < SW && y >= 0 && y < SH && scene_map[y * SW + x] == 0; }
 static inline void put_idx(int x, int y, int v) { if (is_sky(x, y)) bg_idx[y * SW + x] = (uint8_t)v; }
 
+// Cloud shapes, kept as small pictures of thickness so a cloud can drift without being worked out again. 200 by 81, centered on the cloud.
+#define CLW 200
+#define CLH 81
+static uint8_t *cloud_spr;
+static void bake_clouds(void) {
+    if (!cloud_spr) return;
+    for (int i = 0; i < ncloud; i++) {
+        uint8_t *o = cloud_spr + (size_t)i * CLW * CLH;
+        for (int y = 0; y < CLH; y++) for (int x = 0; x < CLW; x++) {
+            float a = 0, px = (float)(x - CLW / 2), py = (float)(y - CLH / 2);
+            for (int j = 0; j < 4; j++) {
+                float dx = (px - clouds[i].ox[j]) / clouds[i].rx[j], dy = (py - clouds[i].oy[j]) / clouds[i].ry[j], d2 = dx * dx + dy * dy;
+                if (d2 < 1) a += (1 - d2) * (1 - d2);
+            }
+            o[y * CLW + x] = (uint8_t)(clampf(a, 0, 1) * 255);
+        }
+    }
+}
+
 static void bake_bg(void) {
     for (int y = 0; y < SH; y++) {
         const uint8_t *m = &scene_map[y * SW];
@@ -564,50 +583,6 @@ static void bake_bg(void) {
                 if (dy < 0) k *= 0.6f + 0.4f * clampf(1 + dy / 2.2f, 0, 1);
                 int lvl = (int)(k * kk * 15.99f);
                 if (lvl > 0) put_idx(x, y, IDX_AUR + lvl * 2 + ((x >> 3) & 1));
-            }
-        }
-    }
-    {   // the moon: disc, then a soft halo
-        int R = moon_R, N = 2 * R + 1, H = (int)(R * 2.3f);
-        for (int dy = -H; dy <= H; dy++) for (int dx = -H; dx <= H; dx++) {
-            float d = sqrtf((float)(dx * dx + dy * dy));
-            if (d > H) continue;
-            if (d <= R && abs(dx) <= R && abs(dy) <= R) {
-                int lvl = moon_spr[(dy + R) * N + (dx + R)] >> 4;
-                if (lvl > 0) put_idx(moon_cx + dx, moon_cy + dy, IDX_MOON + lvl);
-            } else if (d > R) {
-                float q = (d - R) / (float)(H - R);
-                int lvl = (int)((1 - q) * (1 - q) * 7.99f);
-                if (lvl > 0) put_idx(moon_cx + dx, moon_cy + dy, IDX_MOON + 16 + lvl);
-            }
-        }
-    }
-    for (int i = 0; i < ncloud; i++) {   // clouds, 7 levels of thickness each
-        int cy = (int)clouds[i].y;
-        for (int y = cy - 40; y <= cy + 40; y++) for (int x = (int)clouds[i].x - 100; x < (int)clouds[i].x + 100; x++) {
-            if (!is_sky(x, y)) continue;
-            float a = 0;
-            for (int j = 0; j < 4; j++) {
-                float dx = (x - clouds[i].x - clouds[i].ox[j]) / clouds[i].rx[j], dy = (y - cy - clouds[i].oy[j]) / clouds[i].ry[j];
-                float d2 = dx * dx + dy * dy;
-                if (d2 < 1) a += (1 - d2) * (1 - d2);
-            }
-            int lvl = (int)(clampf(a, 0, 1) * 7.99f);
-            if (lvl > 0) bg_idx[y * SW + x] = (uint8_t)(IDX_CLOUD + i * 8 + lvl);
-        }
-    }
-    if (water_y < SH) {   // the moon's light on the water, a ragged column
-        for (int y = water_y; y < SH; y++) {
-            float dd = (float)(y - water_y), cx = moon_cx + 2.5f * sinf(y * 0.7f);
-            float hw = 3 + dd * 0.22f + moon_R * 0.25f, fade = (1 - dd / (SH - water_y)) * 0.8f;
-            float rip = 0.45f + 0.55f * sinf(y * 1.9f + sinf(y * 0.3f) * 4);
-            if (rip < 0.25f) continue;
-            for (int x = (int)(cx - hw); x <= (int)(cx + hw); x++) {
-                if (x < 0 || x >= SW) continue;
-                uint8_t m = scene_map[y * SW + x];
-                if (m < 48 || m > 55) continue;
-                int lvl = (int)((1 - fabsf(x - cx) / hw) * rip * fade * 5.99f);
-                if (lvl > 0) bg_idx[y * SW + x] = (uint8_t)(IDX_STREAK + lvl);
             }
         }
     }
@@ -762,9 +737,6 @@ static void gen_scene(uint32_t seed) {
     aur_hue = sfrange(0, 1); aur_ph = sfrange(0, 20);
     moon_R = sirange(16, 27);
     moon_phase = fmodf(moon_phase + 0.1875f, 1.0f);
-    moon_u = sfrange(0.06f, 0.94f);
-    moon_cx = (int)(40 + moon_u * (SW - 80));
-    moon_cy = (int)(160 - sinf(PI_F * moon_u) * 112);
     gen_moon();
     shoot_wait = sfrange(8, 25); shoot_t = 0;
     // a little weather, never heavy: a few flakes, drops or leaves now and then
@@ -788,6 +760,7 @@ static void gen_scene(uint32_t seed) {
     fab_panel = sirange(0, 6);
     do fab_ribbon = sirange(0, 6); while (fab_ribbon == fab_panel);
     bake_bg();
+    bake_clouds();
     bg_all_dirty = true;
 }
 
@@ -805,7 +778,7 @@ static const float FLYC[3][3][3] = {   // per variant, three colors that mix: wa
 // ---------- the palette: what every color number looks like right now
 static uint16_t pal_n[256][16];         // what the light says each number should look like (16 dither variants for the sky)
 static uint16_t pal_c[256][16];         // what is on the screen now. It follows pal_n a little at a time, see pal_commit
-static float moon_vis, star_vis, pfade = 1.0f;
+static float moon_vis, star_vis, pfade = 1.0f;   // moon_vis is how much moon the time of day allows
 static void sky_rgb(int y, float *c) {   // the sky gradient at a row
     float v = y / 250.0f;
     for (int i = 0; i < 3; i++) c[i] = v < 0.5f ? lerpf(sk_top[i], sk_mid[i], v * 2) : lerpf(sk_mid[i], sk_hor[i], clampf((v - 0.5f) * 2, 0, 1));
@@ -846,10 +819,6 @@ static void pal_compute(float t) {
     pal_set(56, 255 * flick, 196 * flick, 104 * flick);
     pal_set(57, 40 + 170 * light + sk_hor[0] * 0.25f, 46 + 170 * light + sk_hor[1] * 0.25f, 66 + 160 * light + sk_hor[2] * 0.25f);
     pal_set(58, 230 + 25 * flick, 90 + 40 * flick, 30);
-    for (int l = 1; l <= 5; l++) {   // the moon's light on the water
-        float w0 = sk_hor[0] * 0.62f, w1 = sk_hor[1] * 0.62f, w2 = sk_hor[2] * 0.62f, g = 90 * moon_vis * l / 5.0f * 0.8f;
-        pal_set(IDX_STREAK + l, w0 + g, w1 + g, w2 + g * 0.9f);
-    }
     for (int b = 0; b < 63; b++) {   // the sky, with a dither so the dark colors do not band
         sky_rgb(b * 4 + 2, c);
         for (int k = 0; k < 16; k++) pal_n[IDX_SKY + b][k] = rgb_dither((int)(c[0] * pfade), (int)(c[1] * pfade), (int)(c[2] * pfade), BAYER[k >> 2][k & 3]);
@@ -862,25 +831,6 @@ static void pal_compute(float t) {
         float v = BR[cls >> 2] * (0.62f + 0.38f * sinf(t * GSP[g] + GPH[g])) * star_vis;
         pal_set(IDX_STAR + cls, sc[0] + v, sc[1] + v, sc[2] + v * 0.95f);
         pal_set(IDX_STAR + 16 + cls, sc[0] + v / 3, sc[1] + v / 3, sc[2] + v / 3);
-    }
-    float mc[3];
-    sky_rgb(moon_cy, mc);
-    for (int l = 1; l <= 15; l++) {   // the moon fades into the day sky
-        float a = l / 15.0f * moon_vis;
-        pal_set(IDX_MOON + l, lerpf(mc[0] + 18, 244, a), lerpf(mc[1] + 20, 238, a), lerpf(mc[2] + 24, 216, a));
-    }
-    for (int l = 1; l <= 7; l++) {
-        float g = 34 * moon_vis * l / 7.0f;
-        pal_set(IDX_MOON + 16 + l, mc[0] + g * 5 / 6, mc[1] + g * 5 / 6, mc[2] + g);
-    }
-    for (int i = 0; i < ncloud; i++) {   // each cloud blends toward a pale color of the horizon light
-        float cs[3];
-        sky_rgb((int)clouds[i].y, cs);
-        float lr = sk_hor[0] * 0.6f + 40, lg = sk_hor[1] * 0.6f + 40, lb = sk_hor[2] * 0.6f + 48;
-        for (int l = 1; l <= 7; l++) {
-            float a = l / 7.0f * clouds[i].dens * (0.4f + 0.6f * sk_amb);
-            pal_set(IDX_CLOUD + i * 8 + l, lerpf(cs[0], lr, a), lerpf(cs[1], lg, a), lerpf(cs[2], lb, a));
-        }
     }
     if (aurora_on) {
         float as[3], vis = clampf((star_vis - 0.55f) * 2.2f, 0, 1);
@@ -986,6 +936,7 @@ static void sim_effects(float dt) {
         shoot_x = frange(60, SW - 60); shoot_y = frange(10, 70); float a = frange(0.35f, 0.85f);
         shoot_vx = cosf(a) * 260 * (irange(0, 1) ? 1 : -1); shoot_vy = sinf(a) * 150; shoot_t = 0.9f; shoot_wait = frange(20, 55);
     }
+    if (quality == 0) for (int i = 0; i < ncloud; i++) { clouds[i].x += clouds[i].sp * dt; if (clouds[i].x > SW + 120) clouds[i].x = -120; }
     aur_ph += dt;
     if (scene_state == 1) {   // a new level: the light goes down, the landscape is made new in the dark, the light comes back
         scene_fade -= dt / 1.8f;

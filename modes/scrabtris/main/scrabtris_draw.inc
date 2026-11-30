@@ -162,6 +162,106 @@ static void add_glow(int cx, int cy, int r, int g, int b, int amt /*0..256*/) {
 
 static inline bool sky_at(int x, int y) { return x >= 0 && x < SW && y >= 0 && y < SH && scene_map[y * SW + x] == 0; }
 
+// ---------- the sun, the moon and the clouds travel over the scenery. They are drawn fresh over the palette picture, only where they are.
+static int moon_x, moon_y, sun_x, sun_y, sun_warm;     // positions in pixels, sun_warm 0 white to 32 orange
+static float moon_a, sun_a;                            // how much of each there is, in sixteenth steps
+static uint16_t cl_col;                                 // the color clouds lean toward
+static float cl_k;                                      // how thick they look
+static int cl_sig;
+#define MOON_H(r) ((int)((r) * 1.8f))
+#define SUN_R 15
+#define SUN_H 46
+static float streak_t;                                 // the ripples on the water move in half second steps
+static void bodies_update(float t) {
+    streak_t = floorf(t * 2.0f) / 2.0f;
+    float h = hours, hm = h < 12 ? h + 24 : h;
+    float um = (hm - 17.0f) / 14.0f, us = (h - 5.0f) / 14.0f;
+    float vm = um > 0 && um < 1 ? sk_moon * smooth01(um * 10) * smooth01((1 - um) * 10) : 0;
+    float vs = us > 0 && us < 1 ? smooth01(us * 10) * smooth01((1 - us) * 10) : 0;
+    moon_a = floorf(vm * pfade * 16.0f) / 16.0f;
+    sun_a = floorf(vs * pfade * 16.0f) / 16.0f;
+    float cm = clampf(um, 0, 1), cs = clampf(us, 0, 1);
+    moon_x = (int)(40 + cm * (SW - 80)); moon_y = (int)(170 - sinf(PI_F * cm) * 115);
+    sun_x = (int)(40 + cs * (SW - 80)); sun_y = (int)(170 - sinf(PI_F * cs) * 115);
+    sun_warm = (int)(32 * (1.0f - clampf(sinf(PI_F * cs) * 1.6f, 0, 1)));
+    int q = (int)(sk_amb * 16);
+    int sig = q * 4096 + ((int)sk_hor[0] >> 4) * 256 + ((int)sk_hor[1] >> 4) * 16 + ((int)sk_hor[2] >> 4);
+    if (sig != cl_sig) {   // the cloud color and thickness follow the light in coarse steps
+        cl_sig = sig;
+        cl_col = rgb((int)(sk_hor[0] * 0.6f + 40), (int)(sk_hor[1] * 0.6f + 40), (int)(sk_hor[2] * 0.6f + 48));
+        cl_k = 32.0f * (0.4f + 0.6f * (q / 16.0f)) / 255.0f;
+    }
+}
+static void draw_moon(void) {
+    if (moon_a <= 0.01f || moon_y + 60 < band_y0 || moon_y - 60 >= band_y1) return;
+    int R = moon_R, N = 2 * R + 1, H = MOON_H(R);
+    for (int y = band_y0; y < band_y1; y++) {
+        int dy = y - moon_y;
+        if (dy < -H || dy > H) continue;
+        for (int x = moon_x - H > clip_x0 ? moon_x - H : clip_x0; x <= moon_x + H && x < clip_x1; x++) {
+            int dx = x - moon_x, d2 = dx * dx + dy * dy;
+            if (d2 > H * H || !sky_at(x, y)) continue;
+            if (abs(dx) <= R && abs(dy) <= R && d2 <= R * R) {
+                int a = moon_spr[(dy + R) * N + (dx + R)];
+                if (a) { int al = (int)(a * moon_a) >> 3; PIX(x, y) = blend565(add565(PIX(x, y), 18, 20, 24), rgb(244, 238, 216), al > 32 ? 32 : al); }
+            } else {
+                float d = sqrtf((float)d2), q = (d - R) / (float)(H - R);
+                int v = (int)(34 * moon_a * (1 - q) * (1 - q));
+                if (v > 1) PIX(x, y) = add565(PIX(x, y), v * 5 / 6, v * 5 / 6, v);
+            }
+        }
+    }
+}
+static void draw_sun(void) {
+    if (sun_a <= 0.01f || sun_y + SUN_H < band_y0 || sun_y - SUN_H >= band_y1) return;
+    uint16_t disc = blend565(rgb(255, 238, 190), rgb(255, 140, 70), sun_warm);
+    int gr = 200 + (255 - 200) * (32 - sun_warm) / 32, gg = 170 - 60 * sun_warm / 32, gb = 90 - 40 * sun_warm / 32;
+    for (int y = band_y0; y < band_y1; y++) {
+        int dy = y - sun_y;
+        if (dy < -SUN_H || dy > SUN_H) continue;
+        for (int x = sun_x - SUN_H > clip_x0 ? sun_x - SUN_H : clip_x0; x <= sun_x + SUN_H && x < clip_x1; x++) {
+            int dx = x - sun_x, d2 = dx * dx + dy * dy;
+            if (d2 > SUN_H * SUN_H || !sky_at(x, y)) continue;
+            if (d2 <= SUN_R * SUN_R) { PIX(x, y) = blend565(PIX(x, y), disc, (int)(31 * sun_a)); continue; }
+            float q = (sqrtf((float)d2) - SUN_R) / (float)(SUN_H - SUN_R), g = 70 * sun_a * (1 - q) * (1 - q);
+            int v = (int)g;
+            if (v > 1) PIX(x, y) = add565(PIX(x, y), gr * v >> 8, gg * v >> 8, gb * v >> 8);
+        }
+    }
+}
+static void draw_streak(void) {
+    float t = streak_t;   // the moon's light on the water
+    if (water_y >= SH || moon_a < 0.1f) return;
+    for (int y = band_y0 > water_y ? band_y0 : water_y; y < band_y1; y++) {
+        float dd = (float)(y - water_y), cx = moon_x + 2.5f * sinf(y * 0.7f + t * 1.1f);
+        float hw = 3 + dd * 0.22f + moon_R * 0.25f, fade = moon_a * (1 - dd / (SH - water_y)) * 0.8f;
+        float rip = 0.45f + 0.55f * sinf(y * 1.9f + t * 1.6f + sinf(y * 0.3f) * 4);
+        if (rip < 0.25f) continue;
+        for (int x = (int)(cx - hw); x <= (int)(cx + hw); x++) {
+            if (!in_clip(x)) continue;
+            int v = (int)(90 * fade * (1 - fabsf(x - cx) / hw) * rip);
+            if (v > 2) PIX(x, y) = add565(PIX(x, y), v, v, v * 9 / 10);
+        }
+    }
+}
+static void draw_clouds(void) {
+    for (int i = 0; i < ncloud; i++) {
+        int cx = (int)clouds[i].x, cy = (int)clouds[i].y;
+        if (cy + 41 <= band_y0 || cy - 40 >= band_y1 || cx + 100 <= clip_x0 || cx - 100 >= clip_x1) continue;
+        const uint8_t *spr = cloud_spr + (size_t)i * CLW * CLH;
+        float k = cl_k * clouds[i].dens * pfade;
+        for (int y = band_y0 > cy - 40 ? band_y0 : cy - 40; y < band_y1 && y <= cy + 40; y++) {
+            const uint8_t *row = spr + (y - (cy - 40)) * CLW;
+            for (int x = cx - 100 > clip_x0 ? cx - 100 : clip_x0; x < cx + 100 && x < clip_x1; x++) {
+                int a = row[x - (cx - 100)];
+                if (a < 8 || !sky_at(x, y)) continue;
+                int al = (int)(a * k);
+                if (al) PIX(x, y) = blend565(PIX(x, y), cl_col, al);
+            }
+        }
+    }
+}
+
 // ---------- things that move over the scenery, drawn fresh each frame
 static int flies_shown(void) { return quality == 0 ? nfly : quality == 1 ? (nfly > 1 ? 1 : nfly) : 0; }
 static void draw_flies(void) {
@@ -551,6 +651,10 @@ static void mark_rect(int x0, int y0, int x1, int y1) {   // changes now, and wi
 }
 
 static void draw_all(float t) {
+    draw_sun();
+    draw_moon();
+    draw_streak();
+    draw_clouds();
     draw_flies();
     draw_weather();
     draw_shoot();
@@ -612,6 +716,47 @@ static void palette_tiles(void) {   // mark every tile that holds a number whose
         for (int k = 0; k < 32 && !hit; k++) hit = (tb[k] & chg_bits[k]) != 0;
         if (hit) add_span(t * 32, b * BH, t * 32 + 32, b * BH + BH);
     }
+}
+
+static Rect last_moon_r, last_sun_r, last_cloud_r[NCLOUD];
+static int last_moon_x = 240, last_streak_sig = -1;
+static int last_moon_sig = -1, last_sun_sig = -1, last_cloud_sig[NCLOUD], last_cl_sig = -1;
+// The sun, moon and clouds change the screen only when they have moved a pixel or their light has changed a step: send where they were and where they are.
+static void body_rects(void) {
+    int ms = moon_x * 100003 + moon_y * 131 + (int)(moon_a * 16), ss = sun_x * 100003 + sun_y * 131 + (int)(sun_a * 16) + sun_warm * 7;
+    if (ms != last_moon_sig) {
+        int H = MOON_H(moon_R);
+        add_span(last_moon_r.x0, last_moon_r.y0, last_moon_r.x1, last_moon_r.y1);
+        last_moon_r = (Rect){(int16_t)(moon_x - H), (int16_t)(moon_y - H), (int16_t)(moon_x + H + 1), (int16_t)(moon_y + H + 1)};
+        add_span(last_moon_r.x0, last_moon_r.y0, last_moon_r.x1, last_moon_r.y1);
+        if (water_y < SH) {   // the moon's light on the water, where it was and where it is
+            int w = 3 + (SH - water_y) * 22 / 100 + moon_R / 4 + 6, lo = last_moon_x < moon_x ? last_moon_x : moon_x, hi = last_moon_x < moon_x ? moon_x : last_moon_x;
+            add_span(lo - w, water_y, hi + w + 1, SH);
+        }
+        last_moon_sig = ms; last_moon_x = moon_x;
+    }
+    int rs = water_y < SH && moon_a >= 0.1f ? (int)(streak_t * 2.0f) + 1 : 0;
+    if (rs != last_streak_sig) {
+        int w = 3 + (SH - water_y) * 22 / 100 + moon_R / 4 + 6;
+        add_span(moon_x - w, water_y, moon_x + w + 1, SH);
+        last_streak_sig = rs;
+    }
+    if (ss != last_sun_sig) {
+        add_span(last_sun_r.x0, last_sun_r.y0, last_sun_r.x1, last_sun_r.y1);
+        last_sun_r = (Rect){(int16_t)(sun_x - SUN_H), (int16_t)(sun_y - SUN_H), (int16_t)(sun_x + SUN_H + 1), (int16_t)(sun_y + SUN_H + 1)};
+        add_span(last_sun_r.x0, last_sun_r.y0, last_sun_r.x1, last_sun_r.y1);
+        last_sun_sig = ss;
+    }
+    for (int i = 0; i < ncloud; i++) {
+        int cs = (int)clouds[i].x * 1009 + (int)clouds[i].y;
+        if (cs != last_cloud_sig[i] || cl_sig != last_cl_sig) {
+            add_span(last_cloud_r[i].x0, last_cloud_r[i].y0, last_cloud_r[i].x1, last_cloud_r[i].y1);
+            last_cloud_r[i] = (Rect){(int16_t)((int)clouds[i].x - 100), (int16_t)((int)clouds[i].y - 40), (int16_t)((int)clouds[i].x + 100), (int16_t)((int)clouds[i].y + 41)};
+            add_span(last_cloud_r[i].x0, last_cloud_r[i].y0, last_cloud_r[i].x1, last_cloud_r[i].y1);
+            last_cloud_sig[i] = cs;
+        }
+    }
+    last_cl_sig = cl_sig;
 }
 
 static void part_rects(void) {
@@ -680,6 +825,8 @@ static void render_frame(float t_anim) {
     for (int i = 0; i < nprev; i++) add_span(prev_r[i].x0, prev_r[i].y0, prev_r[i].x1, prev_r[i].y1);
     ncur = 0; r_overflow = false;
     part_rects();
+    if (frame_ms_ema < 30.0f || force_full) bodies_update(t);
+    body_rects();
     if (state == ST_TITLE) { mark_rect(SW / 2 - 160, 14, SW / 2 + 160, 258); last_panels[0] = -1; }
     else {
         board_rects();

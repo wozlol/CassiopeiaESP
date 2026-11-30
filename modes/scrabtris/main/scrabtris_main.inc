@@ -65,12 +65,13 @@ void app_main(void) {
     display_set_backlight(BRIGHT[bright_idx]);
     scene_map = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!scene_map) scene_map = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_8BIT);
+    cloud_spr = heap_caps_malloc((size_t)NCLOUD * CLW * CLH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bg_idx = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!bg_idx) bg_idx = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_8BIT);
     bb = heap_caps_malloc((size_t)SW * BH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     sendbuf = heap_caps_malloc((size_t)SW * BH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     gmx = xSemaphoreCreateMutex();
-    if (!scene_map || !bg_idx || !bb || !sendbuf || !gmx) { ESP_LOGE(TAG, "no memory for the picture"); launcher_guard_go_loader(); return; }
+    if (!scene_map || !bg_idx || !cloud_spr || !bb || !sendbuf || !gmx) { ESP_LOGE(TAG, "no memory for the picture"); launcher_guard_go_loader(); return; }
     shapes_init();
     glow_init();
     blocks_init();
@@ -207,7 +208,7 @@ int main(int argc, char **argv) {
     srng ^= argc > 4 ? (uint32_t)atoi(argv[4]) * 40503u : 1;
     int total = argc > 5 ? atoi(argv[5]) : 1500;
     host_panel = calloc((size_t)SW * SH, 2); host_ref = calloc((size_t)SW * SH, 2);
-    scene_map = malloc((size_t)SW * SH); bg_idx = malloc((size_t)SW * SH);
+    scene_map = malloc((size_t)SW * SH); bg_idx = malloc((size_t)SW * SH); cloud_spr = malloc((size_t)NCLOUD * CLW * CLH);
     bb = malloc((size_t)SW * BH * 2); sendbuf = malloc((size_t)SW * BH * 2);
     shapes_init(); glow_init(); blocks_init();
     printf("shapes %d (1:%d 2:%d 3:%d 4:%d 5:%d 6:%d)\n", nshapes, nby[1], nby[2], nby[3], nby[4], nby[5], nby[6]);
