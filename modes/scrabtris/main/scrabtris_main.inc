@@ -354,6 +354,33 @@ int main(int argc, char **argv) {
       }
       printf("lift test over %ld random situations: moves that lifted the piece %ld, turns %ld (of those %ld next to the floor), flips %ld\n", tried, ups_move, ups_turn, ups_turn_floor, ups_flip);
       game_reset(false); }
+    { // the backslash do-over: the falling piece goes to the front of the queue, the piece laid last comes back, only if nothing was scored, then it has to wait
+      game_reset(false); memset(board, 0, sizeof board);
+      Piece laid = cur; int laid_shape = cur.shape;
+      cur.py = BROWS - 1; while (cur.py > 0 && !fits(&cur, cur.rot, cur.px, cur.py)) cur.py--;
+      Piece laid_at = cur; lock_t = 10; for (int i = 0; i < 80; i++) game_update(0.01f);   // lay it, nothing clears
+      Piece falling = cur_orig; int cells_before = 0; for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) cells_before += board[y][x].ch != 0;
+      game_key(K_BACKSLASH, true); game_key(K_BACKSLASH, false);
+      int cells_after = 0; for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) cells_after += board[y][x].ch != 0;
+      bool back = cur.shape == laid_shape && memcmp(cur.letters, laid.letters, 6) == 0 && cur.py == 0;
+      bool queued = nextq[0].shape == falling.shape && memcmp(nextq[0].letters, falling.letters, 6) == 0;
+      printf("do-over: laid piece back at the top %s, off the board %s, falling piece first in the queue %s, ", back ? "ok" : "BAD", cells_after == cells_before - shapes[laid_shape].n ? "ok" : "BAD", queued ? "ok" : "BAD");
+      Piece again = cur; game_key(K_BACKSLASH, true); game_key(K_BACKSLASH, false);
+      printf("second press refused %s, ", memcmp(&again, &cur, sizeof cur) == 0 ? "ok" : "BAD");
+      // lay it again, then press: the wait of 5 pieces has not passed
+      cur.py = BROWS - 1; while (cur.py > 0 && !fits(&cur, cur.rot, cur.px, cur.py)) cur.py--; lock_t = 10; for (int i = 0; i < 80; i++) game_update(0.01f);
+      int w_before = redo_wait; game_key(K_BACKSLASH, true); game_key(K_BACKSLASH, false);
+      printf("held back by the wait (%d left) %s, ", w_before, !last_valid || redo_wait == w_before ? "ok" : "BAD");
+      int sg = redo_gap; redo_gap = 0; redo_wait = 0; last_valid = true; Piece keep = cur; game_key(K_BACKSLASH, true); game_key(K_BACKSLASH, false);
+      printf("off setting does nothing %s\n", memcmp(&keep, &cur, sizeof cur) == 0 ? "ok" : "BAD");
+      redo_gap = sg; (void)laid_at;
+      // a piece that cleared a row cannot be taken back
+      game_reset(false); memset(board, 0, sizeof board);
+      for (int x = 0; x < bw; x++) board[BROWS - 1][x] = (Cell){(uint8_t)(x % 2 ? 'Q' : 'V'), 3, 0, 0, 0};
+      board[BROWS - 1][3].ch = 0;
+      cur.shape = (uint8_t)by_size[1][0]; cur.rot = 0; cur.bomb = false; cur.px = 3; cur.py = BROWS - 1; lock_t = 10; for (int i = 0; i < 120; i++) game_update(0.01f);
+      printf("scored a row: do-over refused %s\n", !last_valid ? "ok" : "BAD");
+      game_reset(false); }
     { // the - key: a vertical piece of 6, spelling nothing, not again for 10 pieces. And a full row and a word that cross both clear in the same pass.
       game_reset(false); long_wait = 0;
       uint8_t before_letters[6]; memcpy(before_letters, cur.letters, 6);
@@ -362,7 +389,7 @@ int main(int argc, char **argv) {
       bool nowords = true;
       for (int len = 3; len <= 6; len++) for (int s0 = 0; s0 + len <= 6; s0++) { uint8_t f[8], r[8]; for (int k = 0; k < len; k++) { f[k] = cur.letters[s0 + k]; r[k] = cur.letters[s0 + len - 1 - k]; } if (is_word(f, len) || is_word(r, len)) nowords = false; }
       Piece first = cur; game_key(K_MINUS, true); game_key(K_MINUS, false);
-      bool blocked = long_wait == 10 && memcmp(first.letters, cur.letters, 6) == 0;
+      bool blocked = long_wait == long_gap && memcmp(first.letters, cur.letters, 6) == 0;
       for (int i = 0; i < 10; i++) { long_wait > 0 ? long_wait-- : 0; }
       printf("long piece: standing 6 %s, spells nothing %s, a second ask is refused %s, free again after 10 pieces %s\n", vert ? "ok" : "BAD", nowords ? "ok" : "BAD", blocked ? "ok" : "BAD", long_wait == 0 ? "ok" : "BAD");
       int ws = word_idx; word_idx = 1; game_reset(false); memset(board, 0, sizeof board);

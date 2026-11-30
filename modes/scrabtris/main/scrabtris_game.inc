@@ -1,5 +1,6 @@
 // The rules of Scrabtris and what the keys do. Included by scrabtris.c. Everything here runs in the rules task.
 
+static float fx_density(void);
 static void platform_exit(void);
 static void platform_loader(void);
 static char wlog[16][9];                    // the words made this game, newest first
@@ -181,10 +182,12 @@ static bool piece_flip(void) {
 static int long_wait;   // pieces to go before the long piece can be asked for again
 static void spawn_next(bool from_bank) {
     if (long_wait > 0 && !from_bank) long_wait--;
+    if (redo_wait > 0 && !from_bank) redo_wait--;
     bank_used = from_bank;   // after a lock the bank is free again, after using it once it waits for the next lock
     cur = nextq[0]; nextq[0] = nextq[1]; nextq[1] = nextq[2];
     make_piece(&nextq[2]);
     place_at_spawn(&cur);
+    cur_orig = cur;
     fall_t = 0; lock_t = 0; lock_resets = 0; slide_x = 0;   // a held side key keeps its charge from the last piece
     phase = PH_DROP;
     if (!fits(&cur, cur.rot, cur.px, cur.py)) { game_over(); return; }
@@ -208,7 +211,7 @@ static void wordfree_letters(uint8_t *L, int n) {
 }
 // The - key swaps the falling piece for the longest piece there is, standing up. Not again for 10 pieces.
 static void long_piece(void) {
-    if (state != ST_PLAY || phase != PH_DROP || long_wait > 0) return;
+    if (state != ST_PLAY || phase != PH_DROP || long_gap == 0 || long_wait > 0) return;   // 0 in Long piece wait turns it off
     int ft = -1, fr = 0;
     for (int ti = 0; ti < nby[6] && ft < 0; ti++) for (int r = 0; r < 4; r++) if (shapes[by_size[6][ti]].w[r] == 1 && shapes[by_size[6][ti]].h[r] == 6) { ft = by_size[6][ti]; fr = r; break; }
     if (ft < 0) return;
@@ -221,10 +224,36 @@ static void long_piece(void) {
         if (x < 0 || x >= bw) continue;
         q.px = (int8_t)x; q.py = 0;
         if (!fits(&q, q.rot, q.px, q.py)) continue;
-        cur = q; fall_t = 0; lock_t = 0; lock_resets = 0; slide_x = 0; rot_flash = 1.0f;
-        long_wait = 10;
+        cur = q; cur_orig = cur; fall_t = 0; lock_t = 0; lock_resets = 0; slide_x = 0; rot_flash = 1.0f;
+        long_wait = long_gap;
         return;
     }
+}
+
+// The backslash key, a magic do-over: the falling piece goes back to the front of the queue and the piece laid last comes back at the top as new.
+// Only when laying it scored nothing, and not again for a few pieces, which is set in Do-over wait (0 turns it off).
+static void piece_redo(void) {
+    if (state != ST_PLAY || phase != PH_DROP || redo_gap == 0 || redo_wait > 0 || !last_valid) return;
+    const Shape *s = &shapes[last_at.shape];
+    for (int i = 0; i < s->n; i++) {   // the blocks must still be where it was laid
+        int x = last_at.px + s->c[last_at.rot][i].x, y = last_at.py + s->c[last_at.rot][i].y;
+        if (x < 0 || x >= bw || y < 0 || y >= BROWS || board[y][x].ch != last_at.letters[i]) return;
+    }
+    Cell saved[6]; int sx[6], sy[6];
+    for (int i = 0; i < s->n; i++) { sx[i] = last_at.px + s->c[last_at.rot][i].x; sy[i] = last_at.py + s->c[last_at.rot][i].y; saved[i] = board[sy[i]][sx[i]]; board[sy[i]][sx[i]].ch = 0; }
+    Piece back = last_orig;
+    place_at_spawn(&back);
+    if (!fits(&back, back.rot, back.px, back.py)) { for (int i = 0; i < s->n; i++) board[sy[i]][sx[i]] = saved[i]; return; }   // no room at the top for it, nothing happens
+    for (int i = 0; i < s->n; i++) {   // a little magic where it was: golden fireflies rise from its blocks
+        float cx = (float)(bx0 + sx[i] * CELL + CELL / 2), cy = (float)(by0 + sy[i] * CELL + CELL / 2);
+        int np = (int)(2.5f * fx_density() + 0.5f);
+        for (int k = 0; k < np; k++) part_add(cx + frange(-5, 5), cy + frange(-5, 5), frange(-14, 14), frange(-40, -10), frange(0.8f, 1.6f), 1, 255, 226, 150);
+    }
+    nextq[2] = nextq[1]; nextq[1] = nextq[0]; nextq[0] = cur_orig;   // the piece that was falling waits next
+    cur = back; cur_orig = back;
+    fall_t = 0; lock_t = 0; lock_resets = 0; slide_x = 0; rot_flash = 1.0f;
+    last_valid = false;
+    redo_wait = redo_gap;
 }
 
 // Enter puts the falling piece in the bank, or swaps it with the banked one. Once for each piece that falls.
@@ -238,7 +267,7 @@ static void bank_piece(void) {
     Piece t = bank;
     place_at_spawn(&t);
     if (!fits(&t, t.rot, t.px, t.py)) return;   // no room for it at the top, nothing happens
-    bank = cur; cur = t;
+    bank = cur; cur = t; cur_orig = cur;
     fall_t = 0; lock_t = 0; lock_resets = 0; slide_x = 0;
     bank_used = true;
 }
@@ -253,7 +282,7 @@ static void game_reset(bool new_land) {
     memset(row_flash, 0, sizeof row_flash);
     level = 1; lines_total = words_total = cleared_events = 0; score = 0; chain = 0; since_bomb = 0;
     memset(wlog, 0, sizeof wlog); wlog_n = wlog_total = 0;
-    bank_has = false; bank_used = false; shake_t = 0; shake_amp = 0; long_wait = 0;
+    bank_has = false; bank_used = false; shake_t = 0; shake_amp = 0; long_wait = 0; redo_wait = 0; last_valid = false; last_pending = false;
     cw_active = colors_idx ? colors_idx : irange(1, NCW - 1);   // Random picks a colorway for each game
     banner_t = 0; banner[0] = 0; irs_pending = 0; flip_pending = false; soft_block = held_down; over_t = 0;
     fx_l = fx_r = fx_d = 0; slide_x = 0; rot_flash = 0; fx_l_bad = fx_r_bad = false;
@@ -359,10 +388,13 @@ static void start_clear(bool bomb) {
     int words = scan_words();
     for (int y = 0; y < BROWS; y++) for (int x = 0; x < bw; x++) if (mark[y][x]) nmark++;
     if (!nmark && !bomb) {
+        if (last_pending && chain == 0) last_valid = true;   // nothing was scored: this piece may be taken back
+        last_pending = false;
         chain = 0;
         phase = PH_WAIT; phase_t = 0.12f;
         return;
     }
+    last_pending = false; last_valid = false;
     float mult = 1.0f + 0.5f * chain;
     static const int LINE_PTS[7] = {0, 100, 300, 500, 800, 1200, 1600};
     int pts = LINE_PTS[lines > 6 ? 6 : lines];
@@ -404,6 +436,7 @@ static void start_clear(bool bomb) {
 static void lock_piece(void) {
     const Shape *s = &shapes[cur.shape];
     soft_block = held_down;   // a held Down must be let go and pressed again for the next piece
+    last_valid = false; last_pending = false;
     if (cur.bomb) {
         pending_bomb_x = cur.px + s->c[cur.rot][0].x;
         pending_bomb_y = cur.py + s->c[cur.rot][0].y;
@@ -419,6 +452,7 @@ static void lock_piece(void) {
     }
     if (topped) { game_over(); return; }
     chain = 0;
+    last_at = cur; last_orig = cur_orig; last_pending = !cur.bomb;   // it can be taken back if laying it scores nothing
     start_clear(false);
 }
 
@@ -508,6 +542,7 @@ static void game_key(int code, bool down) {
                 if (phase == PH_DROP) try_rotate(d); else irs_pending = d;
             } else if (code == K_BACKSPACE) bank_piece();
             else if (code == K_MINUS) long_piece();
+            else if (code == K_BACKSLASH) piece_redo();
             else if (code == K_ENTER) { if (phase == PH_DROP) piece_flip(); else flip_pending = !flip_pending; }   // Enter mirrors the piece
             else if (code == K_SPACE || code == K_P) state = ST_PAUSE;
             else if (code == K_ESC) open_menu(ST_PLAY);

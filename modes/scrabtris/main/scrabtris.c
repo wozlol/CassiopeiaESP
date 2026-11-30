@@ -64,6 +64,7 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 #define K_SLASH 56
 #define K_CAPS 57
 #define K_BACKSPACE 42
+#define K_BACKSLASH 49
 #define K_MINUS 45
 #define K_Q 20
 #define K_X 27
@@ -338,11 +339,13 @@ static int spell_idx = 1;                     // pieces that arrive already spel
 static int ghost_on = 1;                      // the landing hint
 static int tint_on = 0;                       // the dim glass behind the blocks
 static int dots_on = 0;                       // the grid of dots behind the blocks
+static int redo_gap = 5;                      // pieces between do-overs, 0 turns the do-over off
+static int long_gap = 10;                     // pieces between long pieces, 0 turns the long piece off
 static int day_min = 30;                      // minutes the sky takes for a whole day, 0 stands still, up to 120
 static bool key_big;                          // Shift or Ctrl held: a setting moves in tens
 static int colors_idx = 0;                    // piece colorway, 0 picks one at random for each game
 // Every setting in one list, shown on the title screen and in the Esc menu.
-enum { O_WIDTH, O_WORDS, O_START, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, O_TINT, O_DOTS, O_COLORS, O_DAY, NOPT };
+enum { O_WIDTH, O_WORDS, O_START, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, O_TINT, O_DOTS, O_COLORS, O_DAY, O_REDO, O_LONG, NOPT };
 #define NCW 12
 static const char *const NM_COLORS[NCW] = {"Random", "Classic", "Pastel", "Earth", "Primary", "Neon", "Jewel", "Ocean", "Sunset", "Candy", "Forest", "Slate"};
 static const char *const NM_WORDS[4] = {"Off", "3 letters+", "4 letters+", "5 letters+"};
@@ -364,11 +367,16 @@ static const OptDef OPTS[NOPT] = {
     {"Grid dots", "df_gd", &dots_on, 0, 1, 0, NM_ONOFF},
     {"Colors", "df_cw", &colors_idx, 0, NCW - 1, 0, NM_COLORS},
     {"Day length", "df_dm", &day_min, 0, 120, 30, NULL},
+    {"Do-over wait", "df_rd", &redo_gap, 0, 30, 5, NULL},
+    {"Long piece wait", "df_lp", &long_gap, 0, 30, 10, NULL},
 };
 static int menu_sel, menu_from;
 static Cell board[BROWS][MAXW];
 static bool mark[BROWS][MAXW];
 static Piece cur, nextq[3], bank;
+static Piece cur_orig, last_orig, last_at;   // the falling piece as it first appeared, and the last piece laid, as it first appeared and as it lies
+static bool last_valid, last_pending;        // the last laid piece can be taken back: nothing was scored by laying it
+static int redo_wait;
 static bool bank_has, bank_used;            // a piece put aside with Enter, and whether this piece has already used the bank
 static float shake_t, shake_amp, shake_dur;  // the board shakes when a row goes
 static int cw_active = 1;                    // the colorway in use this game
