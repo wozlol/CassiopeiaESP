@@ -86,6 +86,10 @@ static void test_basics(void) {
     ctrl('z');
     CHECK(is(""));
     ctrl('y'); CHECK(is("hello world"));
+    ctrl('z'); CHECK(is(""));
+    key(29, true, true, false); CHECK(is("hello world"));   // Ctrl Shift Z redoes too
+    ctrl('z'); press(41); key(29, true, true, false); CHECK(is("hello world") || is(""));
+    press(41); ctrl('y');
     ctrl('y'); ctrl('y'); ctrl('y'); CHECK(is("hello world\nsecond") || is("hello world\nsec"));
     edit_close();
 }

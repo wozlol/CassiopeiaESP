@@ -795,7 +795,7 @@ edit_res_t edit_key(uint16_t code, bool shift, bool ctrl, bool alt) {
     char c = a11_hid_to_char(code, shift, false);
     switch (mode) {
         case M_MENU: {
-            if (ctrl && c) { int id = chord_id(code); if (id) return run_cmd(id); }
+            if (ctrl && c) { int id = (code == 29 && shift) ? C_REDO : chord_id(code); if (id) return run_cmd(id); }
             int r = popup_key(&pop, code, c);
             if (r == POPUP_OPEN) return EDIT_KEEP;
             if (r == POPUP_CLOSED) { mode = M_EDIT; return EDIT_KEEP; }
