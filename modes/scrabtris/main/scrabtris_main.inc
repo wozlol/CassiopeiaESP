@@ -297,6 +297,16 @@ int main(int argc, char **argv) {
         save_ppm(argv[2], nm, host_panel);
         printf("land%d %s, hour %.1f, phase %.2f, aurora %d, clouds %d, flies %d, weather %d\n", g, scene_name, hours, moon_phase, aurora_on, ncloud, nfly, wx_kind);
     }
+    // every visitor once, in the middle of the screen at night over a lake, to see the pictures
+    dbg_biome = 4; dbg_season = 3; gen_scene(4242); hours = 18.2f; scene_fade = 1; scene_state = 0; quality = 0;
+    game_key(K_ESC, true); game_key(K_ESC, false); state = ST_PAUSE;
+    for (int i = 0; i < NSPR; i++) {
+        visitor_start(i); vis.dir = 1; vis.x = 240.0f - vis.w / 2; vis.y = SPRITES[i].flags & VF_WATER ? (float)(water_y + 10 - vis.h) : SPRITES[i].flags & VF_RIDGE ? (float)(ridge_top[nlayer - 1][240] - vis.h) : 90.0f;
+        force_full = true; step_frame(false, true, argv[2], NULL);
+        char nm[32]; snprintf(nm, sizeof nm, "vis%02d", i); save_ppm(argv[2], nm, host_panel);
+        printf("visitor %d %s %dx%d y %d\n", i, SPRITES[i].name, vis.w, vis.h, (int)vis.y);
+        vis.on = false;
+    }
     return 0;
 }
 #endif

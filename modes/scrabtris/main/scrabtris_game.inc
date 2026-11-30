@@ -1,6 +1,17 @@
 // The rules of Scrabtris and what the keys do. Included by scrabtris.c. Everything here runs in the rules task.
 
 static void platform_exit(void);
+static char wlog[16][9];                    // the words made this game, newest first
+static int wlog_n, wlog_total;
+static void wlog_push(const char *w) {
+    memmove(wlog[1], wlog[0], sizeof(wlog[0]) * 15);
+    size_t n = strlen(w);
+    if (n > 8) n = 8;
+    memcpy(wlog[0], w, n);
+    wlog[0][n] = 0;
+    if (wlog_n < 16) wlog_n++;
+    wlog_total++;
+}
 static void game_over(void);
 static void start_clear(bool bomb);
 
@@ -16,7 +27,8 @@ static bool fits(const Piece *p, int rot, int px, int py) {
     const Shape *s = &shapes[p->shape];
     for (int i = 0; i < s->n; i++) {
         int x = px + s->c[rot][i].x, y = py + s->c[rot][i].y;
-        if (x < 0 || x >= bw || y < 0 || y >= BROWS || board[y][x].ch) return false;
+        if (x < 0 || x >= bw || y >= BROWS) return false;
+        if (y >= 0 && board[y][x].ch) return false;   // above the top of the board is open air, a piece may turn up there
     }
     return true;
 }
@@ -106,6 +118,7 @@ static void game_reset(bool new_land) {
     memset(mark, 0, sizeof mark);
     memset(row_flash, 0, sizeof row_flash);
     level = 1; lines_total = words_total = cleared_events = 0; score = 0; chain = 0; since_bomb = 0;
+    memset(wlog, 0, sizeof wlog); wlog_n = wlog_total = 0;
     banner_t = 0; banner[0] = 0; irs_pending = 0; soft_block = held_down; over_t = 0;
     fx_l = fx_r = fx_d = 0; slide_x = 0; rot_flash = 0; fx_l_bad = fx_r_bad = false;
     move_dir = held_left && !held_right ? -1 : held_right && !held_left ? 1 : 0;   // from the keys really held, never left over from before
@@ -234,6 +247,7 @@ static void start_clear(bool bomb) {
         snprintf(banner, sizeof banner, "%s", bomb ? "BOOM" : lines > 1 ? LN[lines > 6 ? 6 : lines] : "CHAIN");
         banner_t = banner_life = 1.6f;
     }
+    for (int i = 0; i < word_n; i++) wlog_push((const char *)word_buf[i]);
     lines_total += lines; words_total += words;
     cleared_events += lines + words + (bomb ? 1 : 0);
     level_up_check();
@@ -256,10 +270,14 @@ static void lock_piece(void) {
         start_clear(true);
         return;
     }
+    bool topped = false;
     for (int i = 0; i < s->n; i++) {
-        Cell *c = &board[cur.py + s->c[cur.rot][i].y][cur.px + s->c[cur.rot][i].x];
+        int yy = cur.py + s->c[cur.rot][i].y;
+        if (yy < 0) { topped = true; continue; }   // a block left above the board ends the game
+        Cell *c = &board[yy][cur.px + s->c[cur.rot][i].x];
         *c = (Cell){cur.letters[i], cur.hue, 0, 0, 0};
     }
+    if (topped) { game_over(); return; }
     chain = 0;
     start_clear(false);
 }
@@ -339,8 +357,8 @@ static void game_key(int code, bool down) {
             } else if (code == K_DOWN) {
                 held_down = true; soft_block = false; fx_d = 1;
                 if (phase == PH_DROP && !grounded()) { cur.py++; score++; fall_t = 0; }   // the first row drops at once
-            } else if (code == K_UP || code == K_X || code == K_Z) {
-                int d = code == K_Z ? -1 : 1;
+            } else if (code == K_UP || code == K_X || code == K_Z || code == K_SLASH || code == K_CAPS) {
+                int d = (code == K_Z || code == K_SLASH || code == K_CAPS) ? -1 : 1;   // / and Caps turn it the other way
                 if (phase == PH_DROP) try_rotate(d); else irs_pending = d;
             } else if (code == K_SPACE || code == K_P) state = ST_PAUSE;
             else if (code == K_ESC) open_menu(ST_PLAY);
@@ -440,6 +458,7 @@ static void snap_take(void) {
     memcpy(S.board, board, sizeof board);
     S.cur = cur; memcpy(S.nextq, nextq, sizeof nextq);
     memcpy(S.row_flash, row_flash, sizeof row_flash);
+    memcpy(S.wlog, wlog, sizeof wlog); S.wlog_n = wlog_n; S.wlog_total = wlog_total;
     memcpy(S.banner, banner, sizeof banner); memcpy(S.lvl_text, lvl_text, sizeof lvl_text); memcpy(S.scene_name, scene_name, sizeof scene_name);
     S.banner_t = banner_t; S.banner_life = banner_life; S.lvl_t = lvl_t; S.over_t = over_t; S.fall_t = fall_t;
     S.slide_x = slide_x; S.rot_flash = rot_flash; S.fx_l = fx_l; S.fx_r = fx_r; S.fx_d = fx_d;

@@ -389,31 +389,6 @@ static void draw_ribbon_and_lights(void) {
     fabric_rect(bx0 - RB, by1, bx1 + RB, bot, fab_ribbon, 31, 26, false);
     shade_rect(bx0 - 1, by0, 1, by1 - by0, 0, 18);
     shade_rect(bx1, by0, 1, by1 - by0, 0, 18);
-    const Shape *s = &shapes[cur.shape];
-    bool live = state == ST_PLAY && phase == PH_DROP;
-    int ycen = by0 + (cur.py * 2 + s->h[cur.rot]) * CELL / 2, xcen = bx0 + (cur.px * 2 + s->w[cur.rot]) * CELL / 2;
-    if (ycen < by0 + 10) ycen = by0 + 10;
-    if (ycen > by1 - 10) ycen = by1 - 10;
-    if (xcen < bx0 + 10) xcen = bx0 + 10;
-    if (xcen > bx1 - 10) xcen = bx1 - 10;
-    if (S.fx_l > 0.02f) {
-        uint16_t c = S.fx_l_bad ? rgb(255, 96, 88) : rgb(255, 244, 200);
-        int a = (int)(S.fx_l * 30);
-        shade_rect(bx0 - RB, by0, RB, by1 - by0, c, a * 8 / 32);
-        if (live) draw_tri(bx0 - RB + 1, ycen, 5, 0, c, a);
-    }
-    if (S.fx_r > 0.02f) {
-        uint16_t c = S.fx_r_bad ? rgb(255, 96, 88) : rgb(255, 244, 200);
-        int a = (int)(S.fx_r * 30);
-        shade_rect(bx1, by0, RB, by1 - by0, c, a * 8 / 32);
-        if (live) draw_tri(bx1 + RB - 2, ycen, 5, 1, c, a);
-    }
-    if (S.fx_d > 0.02f) {
-        uint16_t c = rgb(200, 236, 255);
-        int a = (int)(S.fx_d * 30);
-        shade_rect(bx0, by1, bx1 - bx0, RB - 1, c, a * 8 / 32);
-        if (live) draw_tri(xcen, by1 + RB - 3, 4, 2, c, a);
-    }
 }
 
 static void draw_board_band(float t) {
@@ -483,48 +458,51 @@ static void draw_effects_band(void) {
 static const a11_font_t *F_S, *F_M, *F_L;
 static char numbuf[16];
 static const char *fmt_int(int32_t v) { snprintf(numbuf, sizeof numbuf, "%ld", (long)v); return numbuf; }
-static void panel_l(int *x0, int *y0, int *x1, int *y1) { *x1 = bx0 - RB - 6; *x0 = *x1 - 92; if (*x0 < 2) *x0 = 2; *y0 = 6; *y1 = 258; }
-static void panel_r(int *x0, int *y0, int *x1, int *y1) {
-    *x0 = bx1 + RB + 6; *x1 = *x0 + 92; if (*x1 > SW - 4) *x1 = SW - 4;
-    int h = 34;
-    for (int n = 0; n < 3; n++) h += shapes[nextq[n].shape].h[nextq[n].rot] * 13 + 12;
-    *y0 = 6; *y1 = 6 + h;
-}
+static void panel_l(int *x0, int *y0, int *x1, int *y1) { *x1 = bx0 - RB - 6; *x0 = *x1 - 92; if (*x0 < 2) *x0 = 2; *y0 = 6; *y1 = 306; }
+static void panel_r(int *x0, int *y0, int *x1, int *y1) { *x0 = bx1 + RB + 6; *x1 = *x0 + 92; if (*x1 > SW - 4) *x1 = SW - 4; *y0 = 6; *y1 = 306; }
 
+// The words made so far are listed on the left. Everything else, level, score, the place, and what comes next, is on the right.
 static void draw_hud_band(void) {
     uint16_t dim = rgb(196, 206, 232), br = rgb(246, 248, 255);
     int px0, py0, px1, py1;
     panel_l(&px0, &py0, &px1, &py1);
     fabric_rect(px0, py0, px1, py1, fab_panel, 30, 22, true);
-    int lx = px0 + 9;
-    draw_text_sh(F_S, lx, 12, "LEVEL", dim, 30);
-    draw_text_sh(F_L, lx, 24, fmt_int(level), br, 32);
+    char hdr[24];
+    snprintf(hdr, sizeof hdr, "WORDS %d", S.wlog_total);
+    draw_text_sh(F_S, px0 + 9, 12, hdr, dim, 30);
+    for (int i = 0; i < S.wlog_n; i++) {
+        uint16_t col = i == 0 ? rgb(255, 232, 160) : br;
+        draw_text_sh(F_M, px0 + 9, 30 + i * 17, S.wlog[i], col, i == 0 ? 32 : 28);
+    }
+    panel_r(&px0, &py0, &px1, &py1);
+    fabric_rect(px0, py0, px1, py1, fab_panel, 30, 22, true);
+    int lx = px0 + 7, rx = px1 - 7;
+    static const char *LAB[5] = {"LEVEL", "SCORE", "LINES", "WORDS", "BEST"};
+    int32_t val[5] = {level, score, lines_total, words_total, score > hiscore ? score : hiscore};
+    for (int i = 0; i < 5; i++) {
+        int y = 12 + i * 18;
+        draw_text_sh(F_S, lx, y + 2, LAB[i], dim, 30);
+        const char *v = fmt_int(val[i]);
+        draw_text_sh(F_M, rx - text_w(F_M, v), y, v, br, 32);
+    }
     uint16_t nc = lvl_t > 0 ? rgb(255, 226, 150) : rgb(176, 188, 220);   // the place name glows for a few seconds when a level begins
     char l1[20], l2[20];
     const char *sp = strchr(S.scene_name, ' ');
     snprintf(l1, sizeof l1, "%.*s", sp ? (int)(sp - S.scene_name) : 12, S.scene_name);
     snprintf(l2, sizeof l2, "%s", sp ? sp + 1 : "");
-    draw_text_sh(F_S, px0 + 5, 60, l1, nc, 30);
-    draw_text_sh(F_S, px0 + 5, 73, l2, nc, 30);
-    draw_text_sh(F_S, lx, 100, "SCORE", dim, 30);
-    draw_text_sh(F_M, lx, 114, fmt_int(score), br, 32);
-    draw_text_sh(F_S, lx, 142, "LINES", dim, 30);
-    draw_text_sh(F_M, lx, 156, fmt_int(lines_total), br, 32);
-    draw_text_sh(F_S, lx, 182, "WORDS", dim, 30);
-    draw_text_sh(F_M, lx, 196, fmt_int(words_total), br, 32);
-    draw_text_sh(F_S, lx, 222, "BEST", dim, 30);
-    draw_text_sh(F_M, lx, 236, fmt_int(score > hiscore ? score : hiscore), br, 32);
-    panel_r(&px0, &py0, &px1, &py1);
-    fabric_rect(px0, py0, px1, py1, fab_panel, 30, 22, true);
-    int rx = px0 + 6;
-    draw_text_sh(F_S, rx, 14, "NEXT", dim, 30);
-    int y = 32;
+    draw_text_sh(F_S, lx, 106, l1, nc, 30);
+    draw_text_sh(F_S, lx, 119, l2, nc, 30);
+    draw_text_sh(F_S, lx, 140, "NEXT", dim, 30);
+    int tot = 0;
+    for (int n = 0; n < 3; n++) tot += shapes[nextq[n].shape].h[nextq[n].rot];
+    int cs = (py1 - 156 - 8 - 3 * 8) / (tot ? tot : 1);   // the cell size that fits all three, down to a small one when they are tall
+    cs = cs > 13 ? 13 : cs < 7 ? 7 : cs;
+    int y = 156;
     for (int n = 0; n < 3; n++) {
         const Piece *p = &nextq[n];
         const Shape *s = &shapes[p->shape];
-        int cs = 13;
-        for (int i = 0; i < s->n; i++) draw_mini(rx + s->c[p->rot][i].x * cs, y + s->c[p->rot][i].y * cs, cs, p->hue, p->bomb ? 0 : p->letters[i], p->bomb);
-        y += s->h[p->rot] * cs + 12;
+        for (int i = 0; i < s->n; i++) draw_mini(lx + s->c[p->rot][i].x * cs, y + s->c[p->rot][i].y * cs, cs, p->hue, (p->bomb || cs < 12) ? 0 : p->letters[i], p->bomb);
+        y += s->h[p->rot] * cs + 8;
     }
     if (banner_t > 0 && banner[0]) {   // the word that just cleared, big, fading
         float f = banner_t / banner_life;
@@ -621,7 +599,7 @@ static bool r_overflow, force_full = true;
 #define TW 32
 #define NT ((SW + TW - 1) / TW)
 static int16_t span_x0[NBANDS][NT], span_x1[NBANDS][NT];   // for each band and 32 pixel tile, the columns that must be sent
-static uint32_t last_hud_sig;
+static uint32_t last_hud_sig, last_wsig;
 static int last_state = -1, last_menu_sig;
 static uint16_t *sendbuf;
 static int last_panels[8] = {-1};
@@ -655,6 +633,7 @@ static void draw_all(float t) {
     draw_moon();
     draw_streak();
     draw_clouds();
+    draw_visitor(t);
     draw_flies();
     draw_weather();
     draw_shoot();
@@ -761,7 +740,14 @@ static void body_rects(void) {
     last_cl_sig = cl_sig;
 }
 
+static void visitor_rects(void) {
+    if (!vis.on) return;
+    int py = vis_py(), x0 = (int)vis.x - (vis.dir > 0 ? vis.trail : 0) - 2, x1 = (int)vis.x + vis.w + (vis.dir < 0 ? vis.trail : 0) + 2;
+    mark_rect(x0, py - 3, x1, py + vis.h + 3);
+}
+
 static void part_rects(void) {
+    visitor_rects();
     for (int i = 0; i < flies_shown(); i++) mark_rect((int)flies[i].x - 8, (int)flies[i].y - 8, (int)flies[i].x + 9, (int)flies[i].y + 9);
     for (int i = 0; i < NPART; i++) if (parts[i].life > 0) { int m = parts[i].kind ? 8 : 3; mark_rect((int)parts[i].x - m, (int)parts[i].y - m, (int)parts[i].x + m + 1, (int)parts[i].y + m + 1); }
     for (int i = 0; i < 4; i++) if (rings[i].life > 0) { int r = (int)rings[i].r + 3; mark_rect((int)rings[i].x - r, (int)rings[i].y - r, (int)rings[i].x + r, (int)rings[i].y + r); }
@@ -798,9 +784,6 @@ static void board_rects(void) {
         mark_rect(x0 - 3, y0 - 3, x1 + 4, y1 + 3);
         if (S.optv[O_GHOST] && S.ghost_y > cur.py) mark_rect(gx0, gy0, gx1, gy1);
     }
-    if (S.fx_l > 0.02f) mark_rect(bx0 - RB, by0 - 5, bx0, by1 + RB);
-    if (S.fx_r > 0.02f) mark_rect(bx1, by0 - 5, bx1 + RB, by1 + RB);
-    if (S.fx_d > 0.02f) mark_rect(bx0 - RB, by1, bx1 + RB, by1 + RB);
 }
 
 static void render_frame(float t_anim) {
@@ -813,6 +796,8 @@ static void render_frame(float t_anim) {
     for (const char *c = S.scene_name; *c; c++) hud = hud * 31u + (uint32_t)*c;
     hud += lvl_t > 0 ? 7777u : 0u;
     for (int n = 0; n < 3; n++) hud = hud * 33u + nextq[n].shape * 5u + nextq[n].rot * 3u + nextq[n].hue + nextq[n].letters[0] * 7u + nextq[n].letters[1] * 11u + nextq[n].letters[2] * 13u + nextq[n].bomb;
+    uint32_t wsig = (uint32_t)S.wlog_total * 977u;
+    for (const char *c = S.wlog[0]; *c; c++) wsig = wsig * 31u + (uint32_t)*c;
     int msig = state == ST_MENU || state == ST_TITLE ? menu_sel * 1000 + 100000 * (menu_from + 1) : 0;
     for (int i = 0; i < NOPT; i++) msig = msig * 7 + S.optv[i];
     bool fade_changed = qfade != last_fade;
@@ -833,15 +818,11 @@ static void render_frame(float t_anim) {
     else {
         board_rects();
         if (state == ST_OVER) mark_rect(SW / 2 - 120, SH / 2 + 52, SW / 2 + 120, SH / 2 + 76);
-        if (hud != last_hud_sig) {   // the panels are not drawn every frame, so where they were is remembered here
-            int a, b, c, d;
-            if (last_panels[0] >= 0) { mark_rect(last_panels[0], last_panels[1], last_panels[2], last_panels[3]); mark_rect(last_panels[4], last_panels[5], last_panels[6], last_panels[7]); }
-            panel_l(&a, &b, &c, &d); mark_rect(a, b, c + 1, d + 1); last_panels[0] = a; last_panels[1] = b; last_panels[2] = c + 1; last_panels[3] = d + 1;
-            panel_r(&a, &b, &c, &d); mark_rect(a, b, c + 1, d + 1); last_panels[4] = a; last_panels[5] = b; last_panels[6] = c + 1; last_panels[7] = d + 1;
-        }
+        if (hud != last_hud_sig) { int a, b, c, e; panel_r(&a, &b, &c, &e); add_span(a, b, c + 1, e + 1); }
+        if (wsig != last_wsig) { int a, b, c, e; panel_l(&a, &b, &c, &e); add_span(a, b, c + 1, e + 1); }
         if (banner_t > 0) mark_rect((bx0 + bx1) / 2 - 130, by0 + 10, (bx0 + bx1) / 2 + 130, by0 + 110);
     }
-    last_hud_sig = hud; last_state = state; last_menu_sig = msig;
+    last_hud_sig = hud; last_wsig = wsig; last_state = state; last_menu_sig = msig;
     memcpy(prev_r, cur_r, sizeof(Rect) * (size_t)ncur);
     nprev = ncur;
     force_full = false;

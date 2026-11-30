@@ -56,10 +56,13 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 #define NSTARS 130
 #define NFLY 3
 #define NPART 240
-#define NCLOUD 5
+#define NCLOUD 6
+#define NPUFF 7
 #define NWX 12
 
 // HID usages used by the game
+#define K_SLASH 56
+#define K_CAPS 57
 #define K_X 27
 #define K_Z 29
 #define K_P 19
@@ -426,7 +429,7 @@ static int moon_cx, moon_cy;            // where the moon hangs, fixed for a lan
 static int moon_R;
 static uint8_t moon_spr[57 * 57];
 static struct { float x, y, b, ph, sp; uint8_t tint; } stars[NSTARS];
-static struct { float x, y, sp; float ox[4], oy[4], rx[4], ry[4]; float dens; } clouds[NCLOUD];
+static struct { float x, y, sp; int np; float ox[NPUFF], oy[NPUFF], rx[NPUFF], ry[NPUFF], rot[NPUFF]; float dens; } clouds[NCLOUD];
 static int ncloud;
 static float aur_ph, aur_hue, aur_c[SW], aur_k[SW];
 static float shoot_x, shoot_y, shoot_vx, shoot_vy, shoot_t, shoot_wait;
@@ -564,8 +567,9 @@ static void bake_clouds(void) {
         uint8_t *o = cloud_spr + (size_t)i * CLW * CLH;
         for (int y = 0; y < CLH; y++) for (int x = 0; x < CLW; x++) {
             float a = 0, px = (float)(x - CLW / 2), py = (float)(y - CLH / 2);
-            for (int j = 0; j < 4; j++) {
-                float dx = (px - clouds[i].ox[j]) / clouds[i].rx[j], dy = (py - clouds[i].oy[j]) / clouds[i].ry[j], d2 = dx * dx + dy * dy;
+            for (int j = 0; j < clouds[i].np; j++) {
+                float qx = px - clouds[i].ox[j], qy = py - clouds[i].oy[j], cr = cosf(clouds[i].rot[j]), sr = sinf(clouds[i].rot[j]);
+                float dx = (cr * qx + sr * qy) / clouds[i].rx[j], dy = (-sr * qx + cr * qy) / clouds[i].ry[j], d2 = dx * dx + dy * dy;
                 if (d2 < 1) a += (1 - d2) * (1 - d2);
             }
             o[y * CLW + x] = (uint8_t)(clampf(a, 0, 1) * 255);
@@ -736,15 +740,52 @@ static void gen_scene(uint32_t seed) {
         stars[i].ph = sfrange(0, 6.28f); stars[i].sp = sfrange(0.4f, 1.6f);
         stars[i].tint = (uint8_t)sirange(0, 2);
     }
-    // clouds
+    // clouds: cumulus heaps, long stratus, thin cirrus streaks, small puffs and towering banks
     for (int i = 0; i < ncloud; i++) {
-        clouds[i].x = sfrange(-60, SW); clouds[i].y = sfrange(30, 150); clouds[i].sp = sfrange(1.5f, 5.0f);
-        float sc = sfrange(0.7f, 1.5f);
-        for (int j = 0; j < 4; j++) {
-            clouds[i].ox[j] = (j - 1.5f) * 22 * sc + sfrange(-6, 6); clouds[i].oy[j] = sfrange(-4, 4);
-            clouds[i].rx[j] = sfrange(24, 40) * sc; clouds[i].ry[j] = sfrange(7, 13) * sc;
+        int type = sirange(0, 4);
+        float sc = sfrange(0.8f, 1.25f);
+        clouds[i].x = sfrange(-60, SW);
+        clouds[i].np = 0;
+        for (int j = 0; j < NPUFF; j++) clouds[i].rot[j] = 0;
+        switch (type) {
+            case 0: {   // cumulus: a heap with a flat base
+                int np = sirange(5, 7);
+                float w = sfrange(36, 56) * sc;
+                clouds[i].np = np; clouds[i].y = sfrange(55, 140); clouds[i].sp = sfrange(1.5f, 3.0f); clouds[i].dens = sfrange(0.38f, 0.55f);
+                for (int j = 0; j < np; j++) {
+                    float t = (j + 0.5f) / np, hump = 1 - fabsf(t - 0.5f) * 1.6f;
+                    clouds[i].ox[j] = (t - 0.5f) * w * 2; clouds[i].rx[j] = sfrange(13, 19) * sc * (0.6f + hump * 0.8f);
+                    clouds[i].ry[j] = clouds[i].rx[j] * sfrange(0.55f, 0.85f); clouds[i].oy[j] = -hump * sfrange(3, 9) * sc + 6;
+                }
+                break;
+            }
+            case 1: {   // stratus: long thin layers
+                int np = sirange(2, 3);
+                clouds[i].np = np; clouds[i].y = sfrange(60, 130); clouds[i].sp = sfrange(3.0f, 6.0f); clouds[i].dens = sfrange(0.22f, 0.38f);
+                for (int j = 0; j < np; j++) { clouds[i].ox[j] = (j - (np - 1) / 2.0f) * sfrange(30, 42); clouds[i].oy[j] = sfrange(-3, 3); clouds[i].rx[j] = sfrange(52, 70); clouds[i].ry[j] = sfrange(4, 7) * sc; }
+                break;
+            }
+            case 2: {   // cirrus: thin slanted streaks, high up
+                int np = sirange(4, 6);
+                float slant = sfrange(-0.3f, 0.2f);
+                clouds[i].np = np; clouds[i].y = sfrange(22, 70); clouds[i].sp = sfrange(4.0f, 7.0f); clouds[i].dens = sfrange(0.16f, 0.28f);
+                for (int j = 0; j < np; j++) { clouds[i].ox[j] = (j - (np - 1) / 2.0f) * sfrange(16, 22); clouds[i].oy[j] = (j - (np - 1) / 2.0f) * sfrange(-3, 3); clouds[i].rx[j] = sfrange(24, 38); clouds[i].ry[j] = sfrange(1.8f, 3.2f); clouds[i].rot[j] = slant + sfrange(-0.1f, 0.1f); }
+                break;
+            }
+            case 3: {   // a small puff or two
+                int np = sirange(2, 3);
+                clouds[i].np = np; clouds[i].y = sfrange(40, 120); clouds[i].sp = sfrange(2.0f, 4.0f); clouds[i].dens = sfrange(0.3f, 0.5f);
+                for (int j = 0; j < np; j++) { clouds[i].ox[j] = (j - (np - 1) / 2.0f) * sfrange(10, 16); clouds[i].oy[j] = sfrange(-3, 3); clouds[i].rx[j] = sfrange(11, 18) * sc; clouds[i].ry[j] = clouds[i].rx[j] * 0.6f; }
+                break;
+            }
+            default: {   // a bank with towers growing out of a wide base
+                int np = sirange(4, 5);
+                clouds[i].np = np; clouds[i].y = sfrange(90, 150); clouds[i].sp = sfrange(1.0f, 2.5f); clouds[i].dens = sfrange(0.35f, 0.5f);
+                clouds[i].ox[0] = 0; clouds[i].oy[0] = 8; clouds[i].rx[0] = sfrange(55, 72); clouds[i].ry[0] = sfrange(7, 10);
+                for (int j = 1; j < np; j++) { clouds[i].ox[j] = sfrange(-42, 42); clouds[i].oy[j] = -sfrange(2, 9); clouds[i].rx[j] = sfrange(13, 20); clouds[i].ry[j] = sfrange(12, 21); }
+                break;
+            }
         }
-        clouds[i].dens = sfrange(0.22f, 0.42f);
     }
     aur_hue = sfrange(0, 1); aur_ph = sfrange(0, 20);
     moon_R = sirange(16, 27);
@@ -888,6 +929,7 @@ static const uint8_t HUES[NHUE][3] = {
     {112, 120, 245}, {172, 124, 250}, {230, 118, 232}, {255, 128, 182}, {214, 62, 92}, {196, 186, 160}, {206, 228, 248}, {52, 150, 120}};
 static inline bool hue_dark_text(int h) { return (HUES[h][0] * 30 + HUES[h][1] * 59 + HUES[h][2] * 11) / 100 > 138; }
 
+static void visitor_update(float dt);
 static void sim_effects(float dt) {
     int nf = quality == 0 ? nfly : quality == 1 ? (nfly > 1 ? 1 : nfly) : 0;
     for (int i = 0; i < nf; i++) {
@@ -949,6 +991,7 @@ static void sim_effects(float dt) {
         shoot_vx = cosf(a) * 260 * (irange(0, 1) ? 1 : -1); shoot_vy = sinf(a) * 150; shoot_t = 0.9f; shoot_wait = frange(20, 55);
     }
     if (quality == 0) for (int i = 0; i < ncloud; i++) { clouds[i].x += clouds[i].sp * dt; if (clouds[i].x > SW + 120) clouds[i].x = -120; }
+    visitor_update(dt);
     aur_ph += dt;
     if (scene_state == 1) {   // a new level: the light goes down, the landscape is made new in the dark, the light comes back
         scene_fade -= dt / 1.8f;
@@ -984,9 +1027,12 @@ typedef struct {
     char banner[12], lvl_text[48], scene_name[32];
     float banner_t, banner_life, lvl_t, over_t, fall_t, fall_iv, slide_x, rot_flash, fx_l, fx_r, fx_d;
     bool grounded, held_left, held_right, held_down, fx_l_bad, fx_r_bad;
+    char wlog[16][9];
+    int wlog_n, wlog_total;
 } Snap;
 static Snap S;
 
 #include "scrabtris_game.inc"
+#include "scrabtris_visitors.inc"
 #include "scrabtris_draw.inc"
 #include "scrabtris_main.inc"
