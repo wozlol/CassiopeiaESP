@@ -244,6 +244,8 @@ static void popup_open_list(void) {   // every key of the list that the line at 
     pop.items[n++] = (popup_item_t){"v", "Thumbnails", 'v'};
     if (in_vault()) {
         if (nents) pop.items[n++] = (popup_item_t){"d", "Delete", 'd'};
+        pop.items[n++] = (popup_item_t){"t", "New text file", 't'};
+        if (nents && !ents[bsel].dir) pop.items[n++] = (popup_item_t){"i", "Edit text", 'i'};
         if (receive_handler) pop.items[n++] = (popup_item_t){"r", "Receive files", 'r'};
         pop.items[n++] = (popup_item_t){"z", "Erase, new password", 'z'};
         pop.items[n++] = (popup_item_t){"GUI", "Back", POP_BACK};
@@ -742,7 +744,7 @@ static void edit_finished(void) {   // back to the list with the file that was e
 static void key_list(uint16_t code) {
     char c = a11_hid_to_char(code, shift, false);
     if (ctrl && alt && code == 22) { vault_from_start = false; vault_begin(); return; }   // Ctrl Alt S
-    if (in_vault() && (c == 'x' || c == 'p' || c == 'n' || c == 'c' || c == 't' || c == 'i')) return;   // the vault is read, deleted from and filled from the computer only
+    if (in_vault() && (c == 'x' || c == 'p' || c == 'n' || c == 'c')) return;   // the vault is read, deleted from and filled from the computer only
     if (in_vault() && c == 'z') { state = ST_VERASE; return; }
     if (in_vault() && c == 'r' && receive_handler) {
         const char *u = receive_handler(true);
@@ -879,9 +881,14 @@ static void key_newfile(uint16_t code) {
         snprintf(p, sizeof p, "%.255s/%s", cwd, name);
         struct stat st;
         if (stat(p, &st) == 0) { msg_show("There is already something called %s here.", name); return; }
-        FILE *f = fopen(p, "wb");
-        if (!f) { msg_show("Could not make %s.", name); return; }
-        fclose(f);
+        if (in_vault()) {   // an empty file made inside the vault, it is encrypted like the others
+            vf_t *vf = vault_put_begin(p + strlen(VAULT_MOUNT) + 1);
+            if (!vf || !vault_put_end(vf, true)) { msg_show("Could not make %s.", name); return; }
+        } else {
+            FILE *f = fopen(p, "wb");
+            if (!f) { msg_show("Could not make %s.", name); return; }
+            fclose(f);
+        }
         state = ST_LIST;
         browse(cwd);
         reselect(name);
@@ -1211,6 +1218,8 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
     if (state == ST_VRECV && receive_handler) receive_handler(false);
     imgview_cache_free();
     vault_lock();
+    if (scr) memset(scr, 0, (size_t)cols * rows * sizeof *scr);   // the last screen may have been text from a vault file
+    if (back_buf) memset(back_buf, 0, (size_t)cols * rows * sizeof *scr);
     free(scr); free(back_buf);
     scr = back_buf = NULL;
     display_set_scrollbar(0, 0, 0);

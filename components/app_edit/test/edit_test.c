@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include "app_edit.h"
 #include "clipboard.h"
+#include "vault.h"
+#include <sys/stat.h>
 
 void display_set_cursor(int x, int y, cursor_mode_t m) { (void)x; (void)y; (void)m; }
 void display_set_scrollbar(int a, int b, int c) { (void)a; (void)b; (void)c; }
@@ -20,6 +22,13 @@ char a11_hid_to_char(uint16_t code, bool shift, bool caps) {
     bool up = letter ? (shift != caps) : shift;
     return up ? shifted[i] : plain[i];
 }
+
+// a stand-in for the vault: a put writes a temporary file and the end puts it in place under the same name
+struct vf { FILE *f; char tmp[300], fin[300]; };
+static int put_count;
+vf_t *vault_put_begin(const char *name) { vf_t *v = calloc(1, sizeof *v); snprintf(v->fin, sizeof v->fin, "%s/%s", VAULT_MOUNT, name); snprintf(v->tmp, sizeof v->tmp, "%s.t", v->fin); v->f = fopen(v->tmp, "wb"); return v; }
+bool vault_put_write(vf_t *f, const void *d, size_t n) { return fwrite(d, 1, n, f->f) == n; }
+bool vault_put_end(vf_t *f, bool ok) { fclose(f->f); bool r = ok && rename(f->tmp, f->fin) == 0; if (!r) remove(f->tmp); free(f); if (r) put_count++; return r; }
 
 #define COLS 40
 #define ROWS 12
@@ -248,6 +257,40 @@ static void test_look(void) {
     press(ESC);
     edit_close();
 }
+static void test_vault(void) {
+    mkdir(VAULT_MOUNT, 0777);
+    write_file(VAULT_MOUNT "/secret.txt", "alpha beta", 10);
+    char err[100];
+    CHECK(edit_open(VAULT_MOUNT "/secret.txt", err, sizeof err));
+    draw();
+    clipboard_add("outside text");
+    int before = clipboard_count();
+    ctrl('a'); ctrl('c');
+    CHECK(clipboard_count() == before && !strcmp(clipboard_get(0), "outside text"));   // nothing reached the shared clipboard
+    key(RIGHT, false, true, true); key(DOWN, false, true, false);   // end of file
+    ctrl('v');
+    CHECK(is("alpha betaalpha beta"));
+    ctrl('x'); // no selection, cuts the line, goes to the vault copy only
+    CHECK(clipboard_count() == before && !strcmp(clipboard_get(0), "outside text"));
+    ctrl('z');
+    CHECK(is("alpha betaalpha beta"));
+    int pc = put_count;
+    ctrl('s');
+    CHECK(put_count == pc + 1);
+    size_t n; char *f = read_file(VAULT_MOUNT "/secret.txt", &n);
+    CHECK(n == 20 && !memcmp(f, "alpha betaalpha beta", 20));
+    // save as keeps to the vault
+    press(41); press(DOWN); press(ENTER); typs("other.txt"); press(ENTER);
+    f = read_file(VAULT_MOUNT "/other.txt", &n);
+    CHECK(n == 20);
+    typs("q"); ctrl('q'); typec('n');
+    CHECK(!edit_active());
+    // a file outside the vault still uses the shared clipboard
+    open_new("plain text");
+    ctrl('a'); ctrl('c');
+    CHECK(!strcmp(clipboard_get(0), "plain text"));
+    edit_close();
+}
 static void test_touch(void) {
     open_new("hello\nworld\nthird");
     touch_event_t d = {TOUCH_DOWN, 3 * 8, 2 * 16}, u = {TOUCH_UP, 3 * 8, 2 * 16};
@@ -311,6 +354,7 @@ int main(void) {
     test_crlf_utf8();
     test_save_close();
     test_touch();
+    test_vault();
     if (getenv("DUMP")) test_look();
     for (unsigned s = 1; s <= 12; s++) { test_fuzz(s, s % 2); }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);

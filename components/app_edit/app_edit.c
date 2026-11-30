@@ -13,6 +13,7 @@
 #include "clipboard.h"
 #include "esp_heap_caps.h"
 #include "settings.h"
+#include "vault.h"
 
 #define MAX_TEXT (1024 * 1024)      // typing and pasting stop here
 #define SLACK (32 * 1024)
@@ -51,6 +52,9 @@ static int cur, anchor = -1, want_col = -1;
 static int vtop, vsub, hscroll;
 static bool follow;
 static bool wrap_on, numbers, crlf, dirty;
+static bool in_vault;           // the file is in the vault: no shared clipboard, no temporary file, everything wiped on close
+static char *vclip;             // what was copied in the vault, in memory only
+static int vclip_n;
 static mode_t_ mode;
 static popup_t pop;
 static char note[80];
@@ -71,6 +75,17 @@ static int rep_count;
 
 // ---------- small things ----------
 static void *big_alloc(size_t n) { void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); return p ? p : heap_caps_malloc(n, MALLOC_CAP_8BIT); }
+// Text is wiped before it is freed, so what was in a file does not stay readable in memory after the editor closes. Growing a block copies it to a new
+// one and wipes the old one, a plain realloc would leave the old text behind.
+static void wipe(void *p, size_t n) { volatile unsigned char *v = p; while (n--) *v++ = 0; }
+static void wipe_free(void *p, size_t n) { if (p) { wipe(p, n); free(p); } }
+static void *big_alloc(size_t n);
+static void *grow_text(void *old, size_t oldn, size_t newn) {
+    char *p = big_alloc(newn);
+    if (!p) return NULL;
+    if (old) { memcpy(p, old, oldn < newn ? oldn : newn); wipe_free(old, oldn); }
+    return p;
+}
 static void *big_realloc(void *old, size_t n) { void *p = heap_caps_realloc(old, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); return p ? p : heap_caps_realloc(old, n, MALLOC_CAP_8BIT); }
 static int64_t now_us(void);
 void edit_note(const char *m) { snprintf(note, sizeof note, "%s", m); note_until = now_us() + 2500000; }
@@ -250,7 +265,7 @@ static bool ensure(int add) {
     if (len + add + 1 <= cap) return true;
     if (len + add > MAX_TEXT) return false;
     int nc = len + add + SLACK;
-    char *n = big_realloc(buf, (size_t)nc);
+    char *n = grow_text(buf, (size_t)len + 1, (size_t)nc);
     if (!n) return false;
     buf = n; cap = nc;
     return true;
@@ -267,13 +282,13 @@ static void raw_del(int pos, int n) {
     lines_dirty = true; dirty = true;
 }
 static void u_drop_redo(void) {
-    for (int i = un; i < utop; i++) { ubytes -= (size_t)uo[i].len; free(uo[i].data); }
+    for (int i = un; i < utop; i++) { ubytes -= (size_t)uo[i].len; wipe_free(uo[i].data, (size_t)uo[i].len); }
     utop = un;
 }
 static void u_trim(void) {
     while (utop > 1 && (ubytes > U_MAX_BYTES || utop > U_MAX_OPS)) {
         int g = uo[0].grp, k = 0;
-        while (k < utop && uo[k].grp == g) { ubytes -= (size_t)uo[k].len; free(uo[k].data); k++; }
+        while (k < utop && uo[k].grp == g) { ubytes -= (size_t)uo[k].len; wipe_free(uo[k].data, (size_t)uo[k].len); k++; }
         memmove(uo, uo + k, sizeof(uop_t) * (size_t)(utop - k));
         utop -= k; un -= k;
         if (un < 0) un = 0;
@@ -292,7 +307,7 @@ static void do_ins(int pos, const char *s, int n) {
     if (n <= 0 || !ensure(n)) return;
     if (merge_mode == 1 && un > 0 && un == utop && uo[un - 1].ins && uo[un - 1].grp == grp_id && uo[un - 1].pos + uo[un - 1].len == pos && n == 1 && s[0] != '\n' && uo[un - 1].len < 400) {
         uop_t *o = &uo[un - 1];
-        char *d = big_realloc(o->data, (size_t)o->len + 1);
+        char *d = grow_text(o->data, (size_t)o->len, (size_t)o->len + 1);
         if (d) { o->data = d; d[o->len++] = s[0]; ubytes++; raw_ins(pos, s, n); return; }
     }
     uop_t *o = u_push();
@@ -305,7 +320,7 @@ static void do_del(int pos, int n) {
     if ((merge_mode == 2 || merge_mode == 3) && un > 0 && un == utop && !uo[un - 1].ins && uo[un - 1].grp == grp_id && uo[un - 1].len + n < 400) {
         uop_t *o = &uo[un - 1];
         if ((merge_mode == 2 && o->pos == pos + n) || (merge_mode == 3 && o->pos == pos)) {
-            char *d = big_realloc(o->data, (size_t)(o->len + n));
+            char *d = grow_text(o->data, (size_t)o->len, (size_t)(o->len + n));
             if (d) {
                 if (merge_mode == 2) { memmove(d + n, d, (size_t)o->len); memcpy(d, buf + pos, (size_t)n); o->pos = pos; }
                 else memcpy(d + o->len, buf + pos, (size_t)n);
@@ -341,7 +356,7 @@ static void redo_cmd(void) {
     cur = norm(cur); anchor = -1; merge_mode = 0; want_col = -1; follow = true;
 }
 static void u_free(void) {
-    for (int i = 0; i < utop; i++) free(uo[i].data);
+    for (int i = 0; i < utop; i++) wipe_free(uo[i].data, (size_t)uo[i].len);
     free(uo); uo = NULL; un = utop = ucap = 0; ubytes = 0;
 }
 
@@ -376,15 +391,26 @@ static void put_text_cmd(const char *s, int n, bool fix_nl) {   // typed or past
         tmp[k++] = s[i];
     }
     insert_text(tmp, k);
-    free(tmp);
+    wipe_free(tmp, (size_t)n * 2 + 2);
 }
 static bool copy_range(int a, int b) {
+    if (in_vault) {   // inside the vault a copy stays in memory here and is wiped when the editor closes, it never reaches the shared clipboard
+        wipe_free(vclip, (size_t)vclip_n + 1);
+        vclip = big_alloc((size_t)(b - a) + 1);
+        vclip_n = 0;
+        if (!vclip) { edit_note("Not enough memory to copy"); return false; }
+        for (int i = a; i < b; i++) if (buf[i] != '\r') vclip[vclip_n++] = buf[i];
+        vclip[vclip_n] = 0;
+        return vclip_n > 0;
+    }
     if (b - a > CLIP_MAX_LEN) { edit_note("Too long for the clipboard, 1000 characters is the most"); return false; }
     char t[CLIP_MAX_LEN + 1];
     int k = 0;
     for (int i = a; i < b; i++) if (buf[i] != '\r') t[k++] = buf[i];
     t[k] = 0;
-    if (!k || !clipboard_add(t)) { edit_note("Nothing to copy"); return false; }
+    bool ok = k && clipboard_add(t);
+    wipe(t, sizeof t);
+    if (!ok) { edit_note("Nothing to copy"); return false; }
     return true;
 }
 static void cmd_copy(bool cut) {
@@ -399,8 +425,8 @@ static void cmd_copy(bool cut) {
     else edit_note("Copied");
 }
 static void cmd_paste(void) {
-    if (!clipboard_count()) { edit_note("The clipboard is empty"); return; }
-    const char *t = clipboard_get(0);
+    const char *t = in_vault && vclip_n ? vclip : clipboard_count() ? clipboard_get(0) : NULL;
+    if (!t) { edit_note("The clipboard is empty"); return; }
     begin_cmd(0);
     put_text_cmd(t, (int)strlen(t), true);
 }
@@ -482,6 +508,13 @@ static bool do_find(bool fwd) {
 
 // ---------- saving ----------
 static bool save_to(const char *p) {
+    if (in_vault && !strncmp(p, VAULT_MOUNT "/", sizeof VAULT_MOUNT)) {   // the vault takes whole files and replaces one of the same name
+        vf_t *f = vault_put_begin(p + sizeof VAULT_MOUNT);
+        if (!f) { edit_note("Could not save, is the vault open?"); return false; }
+        bool ok = len == 0 || vault_put_write(f, buf, (size_t)len);
+        if (!vault_put_end(f, ok)) { edit_note("Could not save to the vault"); return false; }
+        return true;
+    }
     char tmp[540];
     snprintf(tmp, sizeof tmp, "%.519s.tmp", p);
     FILE *f = fopen(tmp, "wb");
@@ -502,8 +535,12 @@ static bool do_save(void) {
 
 // ---------- opening and closing ----------
 void edit_close(void) {
-    free(buf); free(ls); u_free();
+    wipe_free(buf, (size_t)cap); free(ls); u_free();
     buf = NULL; ls = NULL; len = cap = nl = lscap = 0;
+    wipe_free(vclip, (size_t)vclip_n + 1); vclip = NULL; vclip_n = 0;
+    if (in_vault) { wipe(last_find, sizeof last_find); wipe(rep_with, sizeof rep_with); }   // what was searched for in the vault goes too
+    wipe(prompt_text, sizeof prompt_text); wipe(note, sizeof note);
+    in_vault = false;
     active = false; dirty = false; anchor = -1;
 }
 bool edit_open(const char *p, char *err, size_t errcap) {
@@ -518,10 +555,11 @@ bool edit_open(const char *p, char *err, size_t errcap) {
     if (!buf) { fclose(f); snprintf(err, errcap, "Not enough memory to open it."); cap = 0; return false; }
     size_t n = fread(buf, 1, (size_t)st.st_size, f);
     fclose(f);
-    if (n != (size_t)st.st_size) { free(buf); buf = NULL; cap = 0; snprintf(err, errcap, "Could not read all of it."); return false; }
+    if (n != (size_t)st.st_size) { wipe_free(buf, (size_t)cap); buf = NULL; cap = 0; snprintf(err, errcap, "Could not read all of it."); return false; }
     len = (int)n; buf[len] = 0;
-    if (memchr(buf, 0, (size_t)len)) { free(buf); buf = NULL; cap = len = 0; snprintf(err, errcap, "This looks like a binary file, not text."); return false; }
+    if (memchr(buf, 0, (size_t)len)) { wipe_free(buf, (size_t)cap); buf = NULL; cap = len = 0; snprintf(err, errcap, "This looks like a binary file, not text."); return false; }
     snprintf(path, sizeof path, "%s", p);
+    in_vault = !strncmp(p, VAULT_MOUNT "/", sizeof VAULT_MOUNT);
     int crs = 0, lfs = 0;
     for (int i = 0; i < len; i++) if (buf[i] == '\n') { lfs++; if (i && buf[i - 1] == '\r') crs++; }
     crlf = lfs > 0 && crs * 2 > lfs;
@@ -622,18 +660,18 @@ static void cmd_dup_line(void) {
     int at = l + 1 < nl ? ls[l + 1] : len;
     if (l + 1 >= nl) {   // the last line has no break after it, so put one in front of the copy
         char *u = big_alloc((size_t)n + 4);
-        if (!u) { free(t); return; }
+        if (!u) { wipe_free(t, (size_t)n + 3); return; }
         int j = 0;
         u[j++] = nls[0]; if (nls[1]) u[j++] = nls[1];
         memcpy(u + j, buf + s, (size_t)n); j += n;
-        free(t);
+        wipe_free(t, (size_t)n + 3);
         do_ins(len, u, j);
-        free(u);
+        wipe_free(u, (size_t)n + 4);
         cur = norm(len - n + col);
     } else {
         t[k++] = nls[0]; if (nls[1]) t[k++] = nls[1];
         do_ins(at, t, k);
-        free(t);
+        wipe_free(t, (size_t)n + 3);
         cur = norm(at + col);
     }
     anchor = -1; want_col = -1; follow = true;
