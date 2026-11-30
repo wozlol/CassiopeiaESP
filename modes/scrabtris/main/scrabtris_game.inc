@@ -394,7 +394,7 @@ static void start_clear(bool bomb) {
         for (int i = 0; i < np; i++) { float a = frange(0, 6.28f), v = frange(30, 70 + bomb_r * 25); part_add(cx, cy, cosf(a) * v, sinf(a) * v - 20, frange(0.5f, 1.1f), 0, 255, irange(150, 230), irange(60, 120)); }
     }
     if (lines > 0 || bomb) {   // a row going shakes the board at once, hard, for a short moment
-        shake_amp = fminf(5.0f + 3.0f * lines + (bomb ? 4.0f * bomb_r : 0.0f), 16.0f) * anim_scale();
+        shake_amp = fminf(8.0f + 3.0f * lines + (bomb ? 4.0f * bomb_r : 0.0f), 20.0f) * anim_scale();   // one row shakes as hard as two used to, and it goes up from there
         shake_dur = shake_t = shake_amp >= 1 ? 0.45f : 0;
     } else if (word_n) { shake_amp = 3.0f * anim_scale(); shake_dur = shake_t = shake_amp >= 1 ? 0.25f : 0; }
     fly_excite = quality == 0 ? 1.0f : 0.0f;
