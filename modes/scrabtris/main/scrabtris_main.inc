@@ -261,7 +261,7 @@ int main(int argc, char **argv) {
     int shot = 0, flashshots = 0, over_shot = 0;
     long bytes0 = host_bytes;
     for (int f = 0; f < total; f++) {
-        if (f == 900) { cleared_events += EVENTS_PER_LEVEL * 3; level_up_check(); }
+        if (f == 900) { cleared_events += level_total(4); level_up_check(); }
         quality = (f / 250) % 4;   // the test walks through every quality so the partial sends are checked in each
         step_frame(true, true, argv[2], NULL);
         if (state == ST_OVER) { if (!over_shot) { step_frame(false, true, argv[2], "over"); over_shot = 1; } game_key(K_ENTER, true); game_key(K_ENTER, false); }   // new game after game over also makes a new land

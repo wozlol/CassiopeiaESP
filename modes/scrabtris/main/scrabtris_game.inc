@@ -172,10 +172,12 @@ static float fx_density(void) {
     float d = 1.0f - 0.07f * (float)(level - 1);
     return (d < 0.3f ? 0.3f : d) * QF[quality];
 }
-#define EVENTS_PER_LEVEL 8
-// The game speeds up every few clears. The land stays the same until a new game.
+// Clears needed in all to reach a level. Each level takes a little longer than the one before, so the climb slows as it goes.
+static int level_total(int lv) { return 8 * (lv - 1) + (lv - 1) * (lv - 2); }
+// The game speeds up as levels rise. The land stays the same until a new game.
 static void level_up_check(void) {
-    int nl = 1 + cleared_events / EVENTS_PER_LEVEL;
+    int nl = level;
+    while (cleared_events >= level_total(nl + 1)) nl++;
     if (nl > level) {
         level = nl;
         lvl_t = 3.0f;   // the place name in the left panel glows for a moment

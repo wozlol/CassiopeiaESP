@@ -312,9 +312,9 @@ static int bw = 4;                        // board width in cells, 4 to 14
 static int bw_next = 4;                   // chosen in the menu, used by the next game
 static int word_idx = 2;                  // 0 off, then 3, 4 and 5 letters or more
 static const int WORD_MIN[4] = {0, 3, 4, 5};
-static int speed_idx = 4;                 // how much the fall speeds up each level, 0 not at all up to 4 normal
-static const float SPEED_STEP[5] = {1.0f, 0.985f, 0.97f, 0.94f, 0.88f};   // how much shorter each level makes the wait for a row to fall, nothing is faster than Normal
-static const char *SPEED_NAME[5] = {"Off", "Very slow", "Slow", "Gentle", "Normal"};
+static int speed_idx = 3;                 // how much the fall speeds up each level, 0 not at all up to 4 normal
+static const float SPEED_STEP[6] = {1.0f, 0.996f, 0.992f, 0.985f, 0.97f, 0.94f};   // how much shorter each level makes the wait for a row to fall, nothing is faster than Normal
+static const char *SPEED_NAME[6] = {"Off", "Glacial", "Very slow", "Slow", "Gentle", "Normal"};
 static int min_blocks = 1, max_blocks = 6;   // the smallest and the biggest piece that falls, in blocks
 static int bomb_idx = 2;                      // 0 none, 1 rare, 2 normal, 3 often
 static int spell_idx = 1;                     // pieces that arrive already spelling a word: 0 none, 1 sometimes, 2 often
@@ -329,7 +329,7 @@ typedef struct { const char *label, *key; int *val; int lo, hi, def; const char 
 static const OptDef OPTS[NOPT] = {
     {"Width", "df_w", &bw_next, 4, 14, 4, NULL},
     {"Words", "df_wl", &word_idx, 0, 3, 2, NM_WORDS},
-    {"Speed up", "df_sq", &speed_idx, 0, 4, 4, SPEED_NAME},
+    {"Speed up", "df_sr", &speed_idx, 0, 5, 3, SPEED_NAME},
     {"Min blocks", "df_mn", &min_blocks, 1, 6, 1, NULL},
     {"Max blocks", "df_mx", &max_blocks, 1, 6, 6, NULL},
     {"Bombs", "df_bo", &bomb_idx, 0, 3, 2, NM_BOMBS},

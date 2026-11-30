@@ -691,22 +691,24 @@ static bool commit_range(int a, int b) {
 static void palette_step(bool commit_all, float t) {
     memset(chg_bits, 0, sizeof chg_bits);
     if (commit_all) { pal_compute(t); commit_range(0, 256); return; }
-    if (frame_ms_ema >= 30.0f) return;   // a slow frame, the colors wait
     ptick++;
-    if (ptick % 3 == 0 || ptick == 1) pal_compute(t);   // the light is worked out every third frame, the screen only follows it slowly anyway
-    static const int NB[4] = {4, 2, 1, 1}, TE[4] = {45, 90, 180, 360};
+    bool slow = frame_ms_ema >= 30.0f;
+    if (slow && (ptick & 1)) return;   // slow frames: the colors go at half rate, they do not stop
+    if (ptick % 3 == 0 || ptick == 1) pal_compute(t);   // the light is worked out every third frame, the screen only follows it
+    static const int NB[4] = {16, 8, 4, 2};   // sky rows of four, so the whole sky follows in a few frames and the change reads as one wipe down
     int nb = NB[quality], a = IDX_SKY + sky_rr, b = a + nb > IDX_SKY + 63 ? IDX_SKY + 63 : a + nb;
     commit_range(a, b);
     sky_rr += nb; if (sky_rr >= 63) sky_rr = 0;
-    if (ptick % TE[quality] == 0) commit_range(8, 64);
+    if (ptick % 8 == 0) {   // one layer of hills, the water, or the lights, in turn
+        int grp = (ptick / 8) % 9, lo = grp < 8 ? (grp + 1) * 8 : 56;
+        commit_range(lo, grp < 8 ? lo + 8 : 64);
+    }
     if (quality < 2 && ptick % 3 == 0) {   // one group of stars twinkles, only their own few pixels are sent
         int g = (ptick / 3) & 3;
         bool ch = false;
         for (int bk = 0; bk < 4; bk++) { int c0 = bk * 4 + g; ch |= commit_range(IDX_STAR + c0, IDX_STAR + c0 + 1); ch |= commit_range(IDX_STAR + 16 + c0, IDX_STAR + 16 + c0 + 1); }
         if (ch) for (int i = g; i < NSTARS; i += 4) add_span((int)stars[i].x - 1, (int)stars[i].y - 1, (int)stars[i].x + 2, (int)stars[i].y + 2);
     }
-    if (ptick % 40 == 5) commit_range(IDX_MOON, IDX_MOON + 24);
-    if (ptick % 40 == 20) commit_range(IDX_CLOUD, IDX_CLOUD + 40);
     if (aurora_on && quality < 2 && ptick % 24 == 12) commit_range(IDX_AUR, 256);
 }
 static void palette_tiles(void) {   // mark every tile that holds a number whose color just changed
