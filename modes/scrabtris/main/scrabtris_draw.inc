@@ -208,7 +208,15 @@ static void draw_moon(void) {
                 // not even through its dark side.
                 uint16_t sky = pal_c[IDX_SKY + (y < 252 ? y : 251) / 4][((y & 3) << 2) | (x & 3)];
                 int al = (int)(moon_spr[(dy + R) * N + (dx + R)] * moon_a) >> 3;
-                PIX(x, y) = blend565(add565(sky, 18, 20, 24), rgb(244, 238, 216), al > 32 ? 32 : al);
+                uint16_t m = blend565(add565(sky, 18, 20, 24), rgb(244, 238, 216), al > 32 ? 32 : al);
+                int v = bg_idx[y * SW + x];
+                if (v >= IDX_AUR) {   // northern lights are far nearer than the moon, so they glow over it: add what the lights add to the sky here
+                    uint16_t a = pal_c[v][((y & 3) << 2) | (x & 3)];
+                    int dr = (a >> 11) - (sky >> 11), dg = ((a >> 5) & 63) - ((sky >> 5) & 63), db = (a & 31) - (sky & 31);
+                    int R = (m >> 11) + (dr > 0 ? dr : 0), G = ((m >> 5) & 63) + (dg > 0 ? dg : 0), B = (m & 31) + (db > 0 ? db : 0);
+                    m = (uint16_t)(((R > 31 ? 31 : R) << 11) | ((G > 63 ? 63 : G) << 5) | (B > 31 ? 31 : B));
+                }
+                PIX(x, y) = m;
             } else {
                 float d = sqrtf((float)d2), q = (d - R) / (float)(H - R);
                 int v = (int)(34 * moon_a * (1 - q) * (1 - q));
