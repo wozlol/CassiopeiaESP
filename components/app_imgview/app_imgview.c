@@ -365,8 +365,9 @@ static bool vault_path(const char *p) { return !strncmp(p, "/sdcard/.vault/", 15
 // The usual guard against filling a card: the free space is looked at once in a while, not at every write, the amount written since is counted off,
 // and the copies stop when less than ten megabytes are left. A write that fails stops them for a minute.
 
-// Inside the vault the thumbnail and the first view are always made, whatever the Library setting says, and never the quarter copy.
+// Vault caches stay encrypted and include the same thumbnail, first view/index and quarter copy as ordinary folders.
 static bool quick_for(const char *path) { return (!strncmp(path, "/sdcard/.vault", 14) && (path[14] == 0 || path[14] == '/')) || quick_on(); }
+static bool quarter_for(const char *path) { return vault_path(path) || quick_mode() == 2; }
 // ---- Where the copies are kept. Next to the pictures on the card, in a hidden folder. For a picture inside the vault they are kept inside the
 // vault, encrypted like the picture, under a folder name that starts with a dot so they never show in a list.
 typedef struct cio { FILE *f; vf_t *v; uint64_t pos; char tmp[96], fin[80]; } cio_t;
@@ -469,7 +470,7 @@ static bool r_load(pc_t *e) {   // into the entry's saved part, as a whole pictu
     return true;
 }
 static void r_make(pc_t *e) {   // decodes the whole picture at a quarter and keeps it on the card
-    if (vault_path(e->path) || quick_mode() < 2 || r_exists(e) || !cache_room((size_t)(e->w / 4) * (e->h / 4) * 2 + 64)) return;
+    if (!quarter_for(e->path) || r_exists(e) || !cache_room((size_t)(e->w / 4) * (e->h / 4) * 2 + 64)) return;
     int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
     uint16_t *px = heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!px) return;
@@ -545,7 +546,7 @@ static bool pc_make_ov(pc_t *e) {   // the whole picture at one eighth. This pas
     }
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
     e->ov = px; e->ovw = rw / 8; e->ovh = rh / 8;
-    e->unsaved = !from_card;   // the preload task writes the quick copy when it has a moment
+    e->unsaved = !from_card || (quarter_for(e->path) && !r_exists(e));   // also fills the quarter copy for older caches
     e->making = 0;
     pc_trim();
     xSemaphoreGiveRecursive(pc_lock);
@@ -1170,8 +1171,8 @@ static raster_t *copy_for_inner(float z, float vx, float vy, float vw, float vh)
             ESP_LOGI(TAG, "part %dx%d at 1/%d from the saved one", cur->winw * dt, cur->winh * dt, dt);
             return r;
         }
-        if (dt == 4 && quick_mode() == 2 && !vault_path(cur->path) && r->px && r->px == cur->win) { r->px = NULL; r->shared = false; }   // r_load replaces the saved part
-        if (dt == 4 && quick_mode() == 2 && !vault_path(cur->path) && r_load(cur) && lx >= 0 && ly >= 0 && hx < cur->winw * 4 && hy < cur->winh * 4) {   // the quarter size copy from the card
+        if (dt == 4 && quarter_for(cur->path) && r->px && r->px == cur->win) { r->px = NULL; r->shared = false; }   // r_load replaces the saved part
+        if (dt == 4 && quarter_for(cur->path) && r_load(cur) && lx >= 0 && ly >= 0 && hx < cur->winw * 4 && hy < cur->winh * 4) {   // the quarter size copy from the card
             if (r->px && !r->shared) free(r->px);
             r->px = cur->win; r->w = cur->winw; r->h = cur->winh; r->den = 4; r->x0 = r->y0 = 0; r->shared = true;
             ESP_LOGI(TAG, "quarter size copy from the card");

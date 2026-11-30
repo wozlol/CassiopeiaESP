@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 import vault_import as vi
@@ -23,8 +24,10 @@ class ImportTest(unittest.TestCase):
         subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-Wno-deprecated-declarations',
                         '-I', str(vi.ROOT / 'components/vault/include'),
                         '-I', str(vi.ROOT / 'components/monocypher'),
+                        '-I', str(vi.ROOT / 'components/app_imgview/include'),
                         str(vi.ROOT / 'components/vault/vault_core.c'),
                         str(vi.ROOT / 'components/monocypher/monocypher.c'),
+                        str(vi.ROOT / 'components/app_imgview/jpeg_enc.c'),
                         str(bridge),
                         '-o', str(lib)], check=True)
         cls.fw = C.CDLL(str(lib))
@@ -107,6 +110,91 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(self.listing('/Pictures/group3'), {'nested': 4})
         self.assertEqual(len(self.listing('/Pictures/group3/nested')), 100)
         self.assertEqual(self.read('Pictures/group3/nested/note42.txt'), b'3:42')
+
+    def jpeg(self):
+        chunks = []
+        sink_type = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p, C.c_size_t)
+        @sink_type
+        def sink(ctx, p, n):
+            chunks.append(C.string_at(p, n))
+            return 0
+        self.fw.jenc_new.argtypes = [C.c_int, C.c_int, C.c_int, sink_type, C.c_void_p, C.c_void_p, C.c_size_t]
+        self.fw.jenc_new.restype = C.c_void_p
+        self.fw.jenc_rows.argtypes = [C.c_void_p, C.c_void_p, C.c_int]
+        self.fw.jenc_rows.restype = C.c_bool
+        self.fw.jenc_finish.argtypes = [C.c_void_p]
+        self.fw.jenc_finish.restype = C.c_bool
+        w, h = 320, 240
+        pixels = bytes(v for y in range(h) for x in range(w) for v in (x % 256, y % 256, (x + y) % 256))
+        encoder = self.fw.jenc_new(w, h, 85, sink, None, None, 0)
+        self.assertTrue(encoder)
+        self.assertTrue(self.fw.jenc_rows(encoder, pixels, h))
+        self.assertTrue(self.fw.jenc_finish(encoder))
+        return b''.join(chunks)
+
+    def test_image_caches_and_rerun_fill_missing_caches(self):
+        original = self.jpeg()
+        image = self.source / 'photo.jpg'
+        image.write_bytes(original)
+        self.assertEqual(self.run_import(), (1, 0))
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        b = self.read('Pictures/.cache/photo.jpg.b')
+        q = self.read('Pictures/.cache/photo.jpg.q')
+        r = self.read('Pictures/.cache/photo.jpg.r')
+        key = vi.image_key(b'Pictures/photo.jpg', len(original))
+        self.assertEqual(vi.struct.unpack('<II', b[:8]), ((116 << 16) | 102, key))
+        self.assertEqual(len(b), 8 + 116 * 102 * 2)
+        crypto = vi.Crypto()
+        check = crypto.lib.desktop_vault_check_cache
+        check.argtypes = [C.c_void_p, C.c_size_t, C.c_uint32, C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t]
+        check.restype = C.c_int
+        self.assertEqual(check(original, len(original), key, q, len(q), r, len(r)), 1)
+        self.fw.vault_lock()
+        kf, ki = crypto.keys('test password', (self.vault / 'h').read_bytes())
+        records = vi.decode_index(crypto.unseal((self.vault / 'i').read_bytes(), ki))
+        original_record = records[b'Pictures/photo.jpg']
+        # Simulate an earlier import which had only a thumbnail.
+        for kind in ('q', 'r'):
+            ident, _ = records.pop(f'Pictures/.cache/photo.jpg.{kind}'.encode())
+            (self.vault / ('f' + ident.hex())).unlink()
+        (self.vault / 'i').write_bytes(crypto.seal(vi.encode_index(records), ki))
+        image.write_bytes(b'a changed local file must not affect caches for the stored original')
+        self.assertEqual(self.run_import(), (0, 1))
+        records = vi.decode_index(crypto.unseal((self.vault / 'i').read_bytes(), ki))
+        self.assertEqual(records[b'Pictures/photo.jpg'], original_record)
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        self.assertEqual(self.read('Pictures/photo.jpg'), original)
+        self.assertEqual(self.read('Pictures/.cache/photo.jpg.b'), b)
+        self.assertEqual(self.read('Pictures/.cache/photo.jpg.q'), q)
+        self.assertEqual(self.read('Pictures/.cache/photo.jpg.r'), r)
+        self.fw.vault_lock()
+        before = self.snapshot()
+        self.assertEqual(self.run_import(), (0, 1))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_png_thumbnail_and_cache_failure_preserves_vault(self):
+        def chunk(kind, data):
+            return vi.struct.pack('>I', len(data)) + kind + data + vi.struct.pack('>I', zlib.crc32(kind + data))
+        png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', vi.struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 0))
+        png += chunk(b'IDAT', zlib.compress((b'\0' + b'\xff\0\0' * 2) * 2)) + chunk(b'IEND', b'')
+        (self.source / 'red.png').write_bytes(png)
+        self.run_import()
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        thumb = self.read('Pictures/.cache/red.png.b')
+        self.assertEqual(thumb[8:], b'\xf8\0' * (116 * 102))
+        self.assertEqual(self.fw.vault_find(b'Pictures/.cache/red.png.q'), -1)
+        self.fw.vault_lock()
+        crypto = vi.Crypto()
+        _, ki = crypto.keys('test password', (self.vault / 'h').read_bytes())
+        records = vi.decode_index(crypto.unseal((self.vault / 'i').read_bytes(), ki))
+        ident, _ = records.pop(b'Pictures/.cache/red.png.b')
+        (self.vault / ('f' + ident.hex())).unlink()
+        (self.vault / 'i').write_bytes(crypto.seal(vi.encode_index(records), ki))
+        before = self.snapshot()
+        with patch.object(vi, 'durable_write', side_effect=OSError('card removed during cache write')):
+            with self.assertRaises(OSError):
+                self.run_import()
+        self.assertEqual(self.snapshot(), before)
 
     def test_large_nested_empty_and_existing_files(self):
         (self.source / 'sub').mkdir()

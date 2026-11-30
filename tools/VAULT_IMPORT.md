@@ -10,10 +10,16 @@ project's `tools` folder.
 5. Unlock Vault normally. The files are ready; no device import or encryption pass is needed.
 
 A folder named `Pictures` appears as `Pictures` inside Vault, with its subfolders.
-The tool merges into your existing Vault. Matching names are skipped, and source files
-stay untouched. Hidden files and folders (including Mac metadata) are skipped.
+The tool merges into your existing Vault. Matching originals are skipped, and source files
+stay untouched. Images also get the same encrypted caches as normal folders: a 116 by 102
+thumbnail, plus an eighth-size overview with JPEG zoom checkpoints and a quarter-size copy
+for baseline JPEGs. PNG, BMP, GIF and progressive JPEG get thumbnails, as in the viewer.
+Rerun the same folder to fill missing caches from an earlier import; existing originals
+and complete caches are kept. Cache generation reads the encrypted original already in
+Vault, so a changed local source cannot produce previews for the wrong image. Hidden files and folders (including Mac metadata) are skipped.
 It requires an existing Vault created on the handheld and never resets its password.
-No firmware update is needed.
+Use firmware 0.5.150 or later to use quarter-size Vault caches. Earlier versions can use
+the thumbnails and eighth-size caches.
 
 The computer uses the same Monocypher code as the handheld. It encrypts each file onto
 the SD card, then commits the encrypted file list after all files finish. A failed
@@ -33,7 +39,8 @@ python3 tools/vault_import.py --card /Volumes/CASSIOPEIA --replace ~/Pictures/Tr
 `--replace` replaces only matching names, removes their old picture cache entries,
 and keeps unrelated Vault files. Without it, existing files are skipped.
 Vault supports 6000 files, paths shorter than 120 UTF-8 bytes, and individual names
-shorter than 64 UTF-8 bytes in the file manager. The importer checks these limits.
+shorter than 64 UTF-8 bytes in the file manager. Image caches also count toward the
+6000-file limit, and their hidden paths must fit within 119 bytes. The importer checks these limits.
 Files larger than the handheld's approximately 2 GB file offset limit are refused.
 
 If an import is forcibly stopped or the computer loses power, some new encrypted files
