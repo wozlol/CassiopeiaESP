@@ -307,16 +307,59 @@ static void draw_beams(void) {   // not every land has them, and a land that doe
 
 // ---------- things that move over the scenery, drawn fresh each frame
 static int flies_shown(void) { return quality == 0 ? nfly : quality == 1 ? (nfly > 1 ? 1 : nfly) : 0; }
+static inline void bug_px(int x, int y, uint16_t col) { if (y >= band_y0 && y < band_y1 && in_clip(x)) PIX(x, y) = col; }
+// After dark the flyers are fireflies, a soft blinking glow. By day each is a small bug of its own kind.
 static void draw_flies(void) {
+    bool dark = star_vis >= 0.3f;
     for (int i = 0; i < flies_shown(); i++) {
-        float s = sinf(flies[i].ph);
-        float b = s > 0 ? s * s * s : 0;
-        b = clampf(b + fly_excite * 0.45f * (0.5f + 0.5f * sinf(flies[i].ph * 2.3f)), 0, 1);
-        if (b < 0.04f) continue;
-        int cy = (int)flies[i].y;
+        int cx = (int)flies[i].x, cy = (int)flies[i].y;
         if (cy + 7 < band_y0 || cy - 7 >= band_y1) continue;
-        const float *c = FLYC[fly_variant][flies[i].col];
-        add_glow((int)flies[i].x, cy, (int)c[0], (int)c[1], (int)c[2], (int)(b * 256));
+        if (dark) {
+            float s = sinf(flies[i].ph);
+            float b = s > 0 ? s * s * s : 0;
+            b = clampf(b + fly_excite * 0.45f * (0.5f + 0.5f * sinf(flies[i].ph * 2.3f)), 0, 1);
+            if (b < 0.04f) continue;
+            const float *c = FLYC[fly_variant][flies[i].col];
+            add_glow(cx, cy, (int)c[0], (int)c[1], (int)c[2], (int)(b * 256));
+            continue;
+        }
+        int flap = ((int)(flies[i].ph * 3.0f)) & 1;
+        float face = cosf(flies[i].ang);
+        switch (flies[i].type) {
+            case BUG_BUTTERFLY: {   // two wings that beat, in orange, yellow or pale blue
+                static const uint16_t WING[3] = {0xFD20, 0xFFE0, 0xAEFF};
+                uint16_t w = WING[flies[i].col % 3], body = rgb(40, 30, 30);
+                int up = flap ? -1 : 1;
+                bug_px(cx - 2, cy + up, w); bug_px(cx - 1, cy + up, w); bug_px(cx + 1, cy + up, w); bug_px(cx + 2, cy + up, w);
+                bug_px(cx - 1, cy, w); bug_px(cx + 1, cy, w);
+                bug_px(cx, cy, body); bug_px(cx, cy + 1, body);
+                break;
+            }
+            case BUG_BEE: {   // yellow and dark stripes, wings a blur above
+                uint16_t y = rgb(255, 205, 40), k = rgb(40, 28, 10);
+                int d = face >= 0 ? 1 : -1;
+                bug_px(cx - d, cy, y); bug_px(cx, cy, k); bug_px(cx + d, cy, y); bug_px(cx - d, cy + 1, y); bug_px(cx, cy + 1, k); bug_px(cx + d, cy + 1, y);
+                bug_px(cx, cy - 1 - flap, rgb(235, 240, 255)); bug_px(cx + d, cy - 1 - flap, rgb(235, 240, 255));
+                break;
+            }
+            case BUG_DRAGONFLY: {   // a long thin body, four wings that shimmer
+                uint16_t b = rgb(40, 190, 200), w = rgb(210, 235, 245);
+                int d = face >= 0 ? 1 : -1;
+                for (int k = -3; k <= 3; k++) bug_px(cx + k * d, cy, k == 3 ? rgb(30, 60, 70) : b);
+                bug_px(cx + d, cy - 1 - flap, w); bug_px(cx + 2 * d, cy - 1 - flap, w); bug_px(cx + d, cy + 1 + flap, w); bug_px(cx - d, cy - 1 - (1 - flap), w);
+                break;
+            }
+            case BUG_BEETLE: {   // a small red shell
+                uint16_t r = rgb(210, 40, 30), k = rgb(30, 20, 20);
+                bug_px(cx - 1, cy, r); bug_px(cx, cy, k); bug_px(cx + 1, cy, r); bug_px(cx - 1, cy + 1, r); bug_px(cx, cy + 1, k); bug_px(cx + 1, cy + 1, r); bug_px(cx, cy - 1, k);
+                break;
+            }
+            default: {   // gnats: a few dots shaken about
+                uint16_t g = rgb(70, 70, 80);
+                for (int k = 0; k < 4; k++) bug_px(cx + (int)(sinf(flies[i].ph * 9.0f + k * 1.9f) * 4), cy + (int)(cosf(flies[i].ph * 11.0f + k * 2.7f) * 3), g);
+                break;
+            }
+        }
     }
 }
 static void draw_weather(void) {
@@ -636,6 +679,7 @@ static void list_row(int cx, int y, int i, int sel, bool game_menu) {
         if (on && !dim) { draw_text_sh(F_M, cx - text_w(F_M, label) / 2 - 22, y, ">", col, 32); draw_text_sh(F_M, cx + text_w(F_M, label) / 2 + 14, y, "<", col, 32); }
         return;
     }
+    if (on) shade_rect(cx - 124, y - 3, 248, 22, rgb(255, 238, 196), 5);   // a soft bar marks the chosen setting
     draw_text_sh(F_M, cx - 118, y, label, col, 32);
     const OptDef *o = &OPTS[opt];
     char v[24];
@@ -643,7 +687,6 @@ static void list_row(int cx, int y, int i, int sel, bool game_menu) {
     if (opt == O_DAY) { if (val == 0) snprintf(v, sizeof v, "Frozen"); else snprintf(v, sizeof v, "%d min", val); }
     else if (o->names) snprintf(v, sizeof v, "%s", o->names[val - o->lo]); else snprintf(v, sizeof v, "%d", val);
     draw_text_center_sh(F_M, cx + 62, y, v, col, 32);
-    if (on) { draw_text_sh(F_M, cx - 6, y, "<", col, 32); draw_text_sh(F_M, cx + 122, y, ">", col, 32); }
     if (opt == O_WIDTH && game_menu && S.bw_next != bw) draw_text_sh(F_S, cx - 118, y + 14, "next game", rgb(160, 172, 200), 22);
 }
 // A list that scrolls: the chosen row stays on screen, and arrows show there is more above or below.

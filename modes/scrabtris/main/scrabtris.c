@@ -997,7 +997,9 @@ static void pal_compute(float t) {
 // ---------- fireflies, sparks and effects
 typedef struct { float x, y, vx, vy, age, life, ph; uint8_t kind, r, g, b; } Part;
 static Part parts[NPART];
-static struct { float x, y, ang, ph, rate, spd; uint8_t col; } flies[NFLY];
+// The little flyers: fireflies glow after dark, and by day each one is a bug of its own kind that flies its own way. Never more than three.
+enum { BUG_BUTTERFLY, BUG_BEE, BUG_DRAGONFLY, BUG_BEETLE, BUG_GNATS, NBUG };
+static struct { float x, y, ang, ph, rate, spd, tm; uint8_t col, type; } flies[NFLY];
 static float fly_excite;
 static uint8_t glow[15][15];
 static struct { float x, y, r, speed, age, life; } rings[4];
@@ -1013,6 +1015,7 @@ static void flies_reset(void) {
         flies[i].x = sfrange(0, SW); flies[i].y = sfrange(150, 305); flies[i].ang = sfrange(0, 6.28f);
         flies[i].ph = sfrange(0, 6.28f); flies[i].rate = sfrange(0.9f, 1.7f); flies[i].spd = sfrange(8, 22);
         flies[i].col = (uint8_t)sirange(0, 2);
+        flies[i].type = (uint8_t)sirange(0, NBUG - 1); flies[i].tm = sfrange(0.2f, 1.0f);
     }
 }
 static void part_add(float x, float y, float vx, float vy, float life, int kind, int r, int g, int b) {
@@ -1071,14 +1074,40 @@ static void sim_effects(float dt) {
     int nf = quality == 0 ? nfly : quality == 1 ? (nfly > 1 ? 1 : nfly) : 0;
     for (int i = 0; i < nf; i++) {
         float mood = fly_excite;
-        flies[i].ang += (vnoise(flies[i].x * 0.01f + i * 7.3f + flies[i].ph, 5) * 2.2f) * dt * (1 + mood);
-        float sp = flies[i].spd * (1 + mood * 0.8f);
-        flies[i].x += cosf(flies[i].ang) * sp * dt;
-        flies[i].y += sinf(flies[i].ang) * sp * dt - 1.5f * dt;
         flies[i].ph += flies[i].rate * dt * (1 + mood * 0.6f);
+        float sp = flies[i].spd * (1 + mood * 0.8f);
+        switch (flies[i].type) {   // each kind of bug has its own way of flying
+            case BUG_BUTTERFLY:   // a slow wander that bobs up and down on every wingbeat
+                flies[i].ang += vnoise(flies[i].x * 0.01f + i * 7.3f + flies[i].ph * 0.2f, 5) * 1.6f * dt;
+                sp = 20 + 6 * sinf(flies[i].ph * 3);
+                break;
+            case BUG_BEE:   // fast and jittery, changes heading every fraction of a second, then a short hover
+                flies[i].tm -= dt;
+                if (flies[i].tm <= 0) { flies[i].ang += sfrange(-2.6f, 2.6f); flies[i].tm = sfrange(0.08f, 0.4f); flies[i].spd = sirange(0, 5) == 0 ? 2.0f : sfrange(35, 80); }
+                sp = flies[i].spd * (1 + mood * 0.8f);
+                break;
+            case BUG_DRAGONFLY:   // dashes in a straight line, then hangs in the air, then dashes somewhere else
+                flies[i].tm -= dt;
+                if (flies[i].tm <= 0) {
+                    if (flies[i].spd > 10) { flies[i].spd = 1.0f; flies[i].tm = sfrange(0.5f, 1.3f); }
+                    else { flies[i].spd = sfrange(85, 120); flies[i].tm = sfrange(0.35f, 0.8f); flies[i].ang = (sirange(0, 1) ? 0.0f : 3.14159f) + sfrange(-0.5f, 0.5f); }
+                }
+                sp = flies[i].spd;
+                break;
+            case BUG_BEETLE:   // slow and lazy, wandering in wide curves
+                flies[i].ang += (0.5f + vnoise(flies[i].ph * 0.3f + i * 3.1f, 6)) * 0.7f * dt;
+                sp = 9 + 3 * sinf(flies[i].ph);
+                break;
+            default:   // gnats: a little cloud that drifts slowly, the dots are shaken about when drawn
+                flies[i].ang += vnoise(flies[i].x * 0.02f + i * 5.7f, 8) * 0.9f * dt;
+                sp = 12;
+                break;
+        }
+        flies[i].x += cosf(flies[i].ang) * sp * dt;
+        flies[i].y += sinf(flies[i].ang) * sp * dt;
         if (flies[i].x < -10) flies[i].x += SW + 20;
         if (flies[i].x > SW + 10) flies[i].x -= SW + 20;
-        if (flies[i].y < 130) flies[i].ang = 1.2f; else if (flies[i].y > 312) flies[i].ang = -1.2f;
+        if (flies[i].y < 130) { flies[i].ang = 1.2f; flies[i].y = 130; } else if (flies[i].y > 312) { flies[i].ang = -1.2f; flies[i].y = 312; }
     }
     for (int i = 0; i < NPART; i++) {
         Part *p = &parts[i];

@@ -421,6 +421,9 @@ int main(int argc, char **argv) {
     state = ST_PAUSE; dbg_biome = 9;   // six volcanos, to see how different they are
     for (int v = 0; v < 6; v++) { dbg_season = 1; gen_scene(1000 + v * 77); hours = 21.0f; scene_fade = 1; scene_state = 0; force_full = true; for (int i = 0; i < 6; i++) step_frame(false, false, argv[2], NULL); char nm[32]; snprintf(nm, sizeof nm, "lava%d", v); save_ppm(argv[2], nm, host_panel); }
     dbg_biome = -1;
+    state = ST_PAUSE; dbg_biome = 1; gen_scene(555); hours = 10.0f; nfly = 1; quality = 0; scene_fade = 1; scene_state = 0;   // the five day bugs, each in the middle of the screen
+    for (int b = 0; b < NBUG; b++) { flies[0].type = (uint8_t)b; flies[0].x = 240; flies[0].y = 200; flies[0].col = (uint8_t)(b % 3); flies[0].ph = 0.4f; flies[0].ang = 0.3f; force_full = true; for (int i = 0; i < 4; i++) step_frame(false, false, argv[2], NULL); flies[0].x = 240; flies[0].y = 200; step_frame(false, false, argv[2], NULL); char nm[32]; snprintf(nm, sizeof nm, "bug%d", b); save_ppm(argv[2], nm, host_panel); }
+    dbg_biome = -1;
     // every visitor once, in the middle of the screen at night over a lake, to see the pictures
     dbg_biome = 4; dbg_season = 3; gen_scene(4242); hours = 18.2f; scene_fade = 1; scene_state = 0; quality = 0;
     aurora_on = 1; bake_bg(); hours = 23.0f; quality = 0; force_full = true; state = ST_PAUSE;
