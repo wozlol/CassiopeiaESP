@@ -263,9 +263,11 @@ static int32_t find_at = -1;                       // first character of the mat
 static int find_total, find_idx;                   // matches in the article, and which one you are on
 static bool hub_mode;
 
+static char doc_path[400];   // the file on screen, so a change of text size can draw its tables again at the new width
 static void doc_free(void) {
     free(dcp); free(dat); free(drows);
     dcp = NULL; dat = NULL; drows = NULL;
+    doc_path[0] = 0;
     dn = dcap = 0; dnrows = dtop = 0; nlinks = 0; linkstr_n = 0; sellink = -1; find_at = -1; find_total = find_idx = 0;
 }
 static bool doc_alloc(size_t n) {
@@ -297,16 +299,234 @@ static uint32_t u8next(const unsigned char **pp, const unsigned char *end) {
     return c;
 }
 
+// ---------- Markdown tables ----------
+// A table is drawn as a grid of box lines, the width of the screen, and the text of each cell wraps inside its column. The column widths follow
+// the same rule as the Uphora editor: every column wants the width of its longest cell, and when they do not all fit each column gets at least its
+// longest word and the room that is left is shared in proportion to how much more each one wants.
+#define T_MAXCOLS 12
+typedef struct { int off, n; } tspan_t;
+static void tcell_text(const unsigned char *c, const unsigned char *q, uint16_t *pool, int *pn) {
+    while (c < q && (*c == ' ' || *c == '\t')) c++;
+    while (q > c && (q[-1] == ' ' || q[-1] == '\t' || q[-1] == '\r')) q--;
+    const unsigned char *p = c;
+    while (p < q) {
+        if (*p == '\\' && p + 1 < q && p[1] == '|') { pool[(*pn)++] = '|'; p += 2; continue; }
+        if (*p == '`') { p++; continue; }
+        if (p + 1 < q && ((p[0] == '*' && p[1] == '*') || (p[0] == '_' && p[1] == '_') || (p[0] == '~' && p[1] == '~'))) { p += 2; continue; }
+        if (*p == '<' && q - p >= 3 && (p[1] == 'b' || p[1] == 'B') && (p[2] == 'r' || p[2] == 'R')) {   // <br> is a line break inside the cell
+            const unsigned char *g = p;
+            while (g < q && *g != '>') g++;
+            if (g < q) { pool[(*pn)++] = '\n'; p = g + 1; continue; }
+        }
+        if (*p == '[') {   // [text](address) shows as the text
+            const unsigned char *rb = p + 1;
+            while (rb < q && *rb != ']') rb++;
+            if (rb + 1 < q && rb[1] == '(') {
+                const unsigned char *rp = rb + 2;
+                while (rp < q && *rp != ')') rp++;
+                if (rp < q) { for (const unsigned char *t = p + 1; t < rb; ) pool[(*pn)++] = (uint16_t)u8next(&t, rb); p = rp + 1; continue; }
+            }
+        }
+        pool[(*pn)++] = (uint16_t)u8next(&p, q);
+    }
+}
+static int tsplit(const unsigned char *s, const unsigned char *e, uint16_t *pool, int *pn, tspan_t *out, int maxc) {
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+    if (s < e && *s == '|') s++;
+    if (e > s && e[-1] == '|' && !(e - 1 > s && e[-2] == '\\')) e--;
+    int nc = 0;
+    const unsigned char *c = s;
+    for (;;) {
+        const unsigned char *q = c;
+        while (q < e && !(*q == '|' && !(q > c && q[-1] == '\\'))) q++;
+        if (nc < maxc) { out[nc].off = *pn; tcell_text(c, q, pool, pn); out[nc].n = *pn - out[nc].off; nc++; }
+        if (q >= e) break;
+        c = q + 1;
+    }
+    return nc;
+}
+// A separator row is cells of dashes with optional colons: |---|:--:|--:|
+static bool tsep(const unsigned char *s, const unsigned char *e, char *al, int *nc) {
+    *nc = 0;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+    if (s < e && *s == '|') s++;
+    while (s < e) {
+        while (s < e && *s == ' ') s++;
+        bool l = false, r = false;
+        if (s < e && *s == ':') { l = true; s++; }
+        int d = 0;
+        while (s < e && *s == '-') { s++; d++; }
+        if (!d) return false;
+        if (s < e && *s == ':') { r = true; s++; }
+        while (s < e && *s == ' ') s++;
+        if (*nc < T_MAXCOLS) al[*nc] = l && r ? 'c' : r ? 'r' : 'l';
+        (*nc)++;
+        if (s < e) { if (*s != '|') return false; s++; }
+    }
+    return *nc > 0;
+}
+// One cell wrapped to a width: the number of lines, and where line `want` starts and ends in the cell.
+static int twrap(const uint16_t *t, int n, int w, int want, int *os, int *oe) {
+    int line = 0, p = 0;
+    for (;;) {
+        int q = p;
+        while (q < n && t[q] != '\n') q++;
+        int a = p;
+        if (a == q) { if (line == want) { *os = a; *oe = a; } line++; }
+        else while (a < q) {
+            int end = a + w;
+            if (end >= q) end = q;
+            else { int b = end; while (b > a && t[b] != ' ') b--; if (b > a) end = b; }
+            int le = end;
+            while (le > a && t[le - 1] == ' ') le--;
+            if (line == want) { *os = a; *oe = le; }
+            line++;
+            a = end;
+            while (a < q && t[a] == ' ') a++;
+        }
+        if (q >= n) break;
+        p = q + 1;
+    }
+    return line;
+}
+static void tborder(int ncols, const int *cw, uint16_t l, uint16_t m, uint16_t r) {
+    doc_push(l, 0);
+    for (int c = 0; c < ncols; c++) { for (int i = 0; i < cw[c] + 2; i++) doc_push(0x2500, 0); doc_push(c + 1 < ncols ? m : r, 0); }
+    doc_push('\n', 0);
+}
+// Draws the table that starts at p, if there is one. Returns true and moves p past it when it was drawn, false to leave the lines as plain text.
+static bool table_block(const unsigned char **pp, const unsigned char *end) {
+    const unsigned char *p = *pp;
+    // the lines of the block: a header, a separator, then rows while they have a pipe in them
+    const unsigned char *le0 = p;
+    while (le0 < end && *le0 != '\n') le0++;
+    if (!memchr(p, '|', (size_t)(le0 - p)) || le0 >= end) return false;
+    const unsigned char *s1 = le0 + 1, *le1 = s1;
+    while (le1 < end && *le1 != '\n') le1++;
+    char al[T_MAXCOLS]; int sepn;
+    if (!tsep(s1, le1, al, &sepn)) return false;
+    int nrows = 1;
+    const unsigned char *q = le1 + 1, *block_end = le1 < end ? le1 + 1 : end;
+    while (q < end) {
+        const unsigned char *le = q;
+        while (le < end && *le != '\n') le++;
+        const unsigned char *t = q;
+        while (t < le && (*t == ' ' || *t == '\t' || *t == '\r')) t++;
+        if (t == le || !memchr(q, '|', (size_t)(le - q))) break;
+        nrows++;
+        q = le < end ? le + 1 : end;
+        block_end = q;
+    }
+    int ncols = sepn < T_MAXCOLS ? sepn : T_MAXCOLS;
+    int room = TC;
+    int avail = room - (ncols + 1) - 2 * ncols;   // columns left for the text of all the cells
+    if (avail < ncols) return false;
+    uint16_t *pool = heap_caps_malloc(sizeof(uint16_t) * (size_t)((block_end - p) + 8), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    tspan_t *cells = heap_caps_calloc((size_t)nrows * ncols, sizeof(tspan_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int *hts = heap_caps_calloc((size_t)nrows, sizeof(int), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pool || !cells || !hts) { free(pool); free(cells); free(hts); return false; }
+    int pn = 0;
+    {   // fill the cells row by row, the separator line is not a row
+        const unsigned char *lp = p;
+        for (int r = 0; r < nrows; r++) {
+            const unsigned char *le = lp;
+            while (le < end && *le != '\n') le++;
+            tspan_t tmp[T_MAXCOLS + 1];
+            int got = tsplit(lp, le, pool, &pn, tmp, ncols);
+            for (int c = 0; c < ncols; c++) cells[r * ncols + c] = c < got ? tmp[c] : (tspan_t){pn, 0};
+            lp = le < end ? le + 1 : end;
+            if (r == 0) { const unsigned char *sl = lp; while (sl < end && *sl != '\n') sl++; lp = sl < end ? sl + 1 : end; }   // past the separator line
+        }
+    }
+    // widths
+    int mx[T_MAXCOLS] = {0}, mn[T_MAXCOLS] = {0}, cw[T_MAXCOLS];
+    for (int r = 0; r < nrows; r++) for (int c = 0; c < ncols; c++) {
+        const uint16_t *t = pool + cells[r * ncols + c].off;
+        int n = cells[r * ncols + c].n, line = 0, word = 0;
+        for (int i = 0; i <= n; i++) {
+            if (i == n || t[i] == '\n' || t[i] == ' ') {
+                if (word > mn[c]) mn[c] = word;
+                if (i == n || t[i] == '\n') { if (line + word > mx[c]) mx[c] = line + word; line = 0; }
+                else line += word + 1;
+                word = 0;
+            } else word++;
+        }
+    }
+    int cap_min = avail * 45 / 100 > 3 ? avail * 45 / 100 : 3;
+    int sum_mx = 0;
+    for (int c = 0; c < ncols; c++) { if (mn[c] > cap_min) mn[c] = cap_min; if (mx[c] < mn[c]) mx[c] = mn[c]; if (mx[c] < 1) mx[c] = 1; if (mn[c] < 1) mn[c] = 1; sum_mx += mx[c]; }
+    if (sum_mx <= avail) { for (int c = 0; c < ncols; c++) cw[c] = mx[c]; }
+    else {
+        int sum_mn = 0, extra = 0;
+        for (int c = 0; c < ncols; c++) { cw[c] = mn[c]; sum_mn += mn[c]; extra += mx[c] - mn[c]; }
+        int left = avail - sum_mn;
+        if (left > 0 && extra > 0) {
+            int given = 0;
+            for (int c = 0; c < ncols; c++) { int add = (mx[c] - mn[c]) * left / extra; cw[c] += add; given += add; }
+            for (int c = 0; c < ncols && given < left; c++) if (cw[c] < mx[c]) { cw[c]++; given++; }
+        }
+        int sum = 0;
+        for (int c = 0; c < ncols; c++) sum += cw[c];
+        while (sum > avail) {   // the longest words alone are too wide, so the widest columns break words
+            int w = 0;
+            for (int c = 1; c < ncols; c++) if (cw[c] > cw[w]) w = c;
+            if (cw[w] <= 1) break;
+            cw[w]--; sum--;
+        }
+    }
+    // heights, and whether any row wraps (then the rows get a line between them, so you can see where one ends)
+    bool multi = false;
+    long lines_out = 4 + nrows;
+    for (int r = 0; r < nrows; r++) {
+        int h = 1;
+        for (int c = 0; c < ncols; c++) { int os, oe; int k = twrap(pool + cells[r * ncols + c].off, cells[r * ncols + c].n, cw[c], 0, &os, &oe); if (k > h) h = k; }
+        hts[r] = h;
+        if (h > 1) multi = true;
+        lines_out += h;
+    }
+    if (multi) lines_out += nrows;
+    if ((long)dn + lines_out * (room + 1) > dcap) { free(pool); free(cells); free(hts); return false; }   // would not fit in the document, show it as plain text
+    tborder(ncols, cw, 0x250C, 0x252C, 0x2510);
+    for (int r = 0; r < nrows; r++) {
+        for (int k = 0; k < hts[r]; k++) {
+            doc_push(0x2502, 0);
+            for (int c = 0; c < ncols; c++) {
+                int os = 0, oe = 0;
+                twrap(pool + cells[r * ncols + c].off, cells[r * ncols + c].n, cw[c], k, &os, &oe);
+                int l = oe - os, padn = cw[c] - l;
+                if (padn < 0) padn = 0;
+                int lp = al[c] == 'r' ? padn : al[c] == 'c' ? padn / 2 : 0, rp = padn - lp;
+                doc_push(' ', 0);
+                for (int i = 0; i < lp; i++) doc_push(' ', 0);
+                for (int i = os; i < oe; i++) doc_push(pool[cells[r * ncols + c].off + i], r == 0 ? ATTR_BOLD : 0);
+                for (int i = 0; i < rp; i++) doc_push(' ', 0);
+                doc_push(' ', 0);
+                doc_push(0x2502, 0);
+            }
+            doc_push('\n', 0);
+        }
+        if (r == 0 || (multi && r + 1 < nrows)) tborder(ncols, cw, 0x251C, 0x253C, 0x2524);
+    }
+    tborder(ncols, cw, 0x2514, 0x2534, 0x2518);
+    free(pool); free(cells); free(hts);
+    *pp = block_end;
+    return true;
+}
+
 // Turns the pack and Markdown flavoured text into the document: headings bold, list items, code dim, [[key|text]] links underlined.
 static void markup_to_doc(const char *s, size_t n, bool md, bool linkable) {
     const unsigned char *p = (const unsigned char *)s, *end = p + n;
+    bool fence = false;
     while (p < end) {
         const unsigned char *le = p;
         while (le < end && *le != '\n') le++;
         uint8_t base = 0;
         const unsigned char *q = p;
+        if (md && !linkable && !fence) { const unsigned char *np = p; if (table_block(&np, end)) { p = np; continue; } }   // tables in files, not in pack articles
         if (md) {
-            if (le - q >= 3 && q[0] == '`' && q[1] == '`' && q[2] == '`') { p = le + 1; continue; }
+            if (le - q >= 3 && q[0] == '`' && q[1] == '`' && q[2] == '`') { fence = !fence; p = le + 1; continue; }
             if (*q == '#') { while (q < le && *q == '#') q++; if (q < le && *q == ' ') q++; base = ATTR_BOLD; }
             else if (le - q >= 2 && (q[0] == '-' || q[0] == '*') && q[1] == ' ') { doc_push('-', 0); doc_push(' ', 0); q += 2; }
             else if (le - q >= 4 && q[0] == ' ' && q[1] == ' ' && q[2] == ' ' && q[3] == ' ') base = ATTR_DIM;
@@ -387,6 +607,20 @@ static void doc_wrap(void) {
     dtop = dnrows ? row_of_char(keep) : 0;
 }
 static int content_rows(void) { return rows - 1 - last_foot_n; }
+static bool doc_open_file(const char *path, const char *title);
+// The text size changed. A file is made again at the new width, so its tables fit, and the place in it is kept as a share of its length.
+static void doc_relayout(void) {
+    if (!dn) return;
+    if (doc_path[0] && !doc_article) {
+        char p[400], t[80];
+        snprintf(p, sizeof p, "%s", doc_path);
+        snprintf(t, sizeof t, "%s", doc_title);
+        int share = dnrows ? (int)((int64_t)dtop * 1000 / dnrows) : 0;
+        if (doc_open_file(p, t)) { dtop = (int)((int64_t)share * dnrows / 1000); int maxtop = dnrows > rows - 1 - last_foot_n ? dnrows - (rows - 1 - last_foot_n) : 0; if (dtop > maxtop) dtop = maxtop; if (dtop < 0) dtop = 0; }
+        return;
+    }
+    doc_wrap();
+}
 static void doc_scroll(int d) {
     int maxtop = dnrows > content_rows() ? dnrows - content_rows() : 0;
     dtop += d;
@@ -480,10 +714,14 @@ static bool doc_open_file(const char *path, const char *title) {
         free(buf);
         buf = o;
     }
-    bool ok = doc_alloc(n);
+    // a table takes more characters than its Markdown, so a Markdown file gets room to grow, and a plain one fits as it is
+    bool ok = false;
+    if (md && !html) { size_t extra = n * 2 < 600000 ? n * 2 : 600000; ok = doc_alloc(n + extra + 4096); }
+    if (!ok) ok = doc_alloc(n);
     if (ok) {
         markup_to_doc(buf, n, md, false);
         snprintf(doc_title, sizeof doc_title, "%.78s", title);
+        snprintf(doc_path, sizeof doc_path, "%s", path);
         doc_article = false;
         doc_wrap();
     }
@@ -1549,7 +1787,7 @@ static void key_menu(uint16_t code) {
     else if (code == HID_LEFT || code == HID_RIGHT) {
         int d = code == HID_RIGHT ? 1 : -1;
         if (menu_sel == 2) apply_theme(theme_idx + d);
-        else if (menu_sel == 3) { apply_font(font_idx + d); if (dnrows || dn) doc_wrap(); }
+        else if (menu_sel == 3) { apply_font(font_idx + d); doc_relayout(); }
         else if (menu_sel == 4) apply_brightness(bright_idx + d);
         else if (menu_sel == 5) { int s = settings_get("libsleep", 0) + d; if (s >= 0 && s < APP_SLEEP_STEPS) settings_set("libsleep", s); }
         else if (menu_sel == 6) settings_set("nosleepusb", !settings_get("nosleepusb", 1));
@@ -1585,7 +1823,7 @@ static void handle_key(a11_event_t ev) {
     if (gui && code == HID_ESC) to_loader();
     if (ctrl && (code == HID_MINUS || code == HID_EQUALS)) {
         apply_font(font_idx + (code == HID_EQUALS ? 1 : -1));
-        if (dnrows || dn) doc_wrap();
+        doc_relayout();
         if (state == ST_BROWSE) browse(cwd);
         return;
     }
