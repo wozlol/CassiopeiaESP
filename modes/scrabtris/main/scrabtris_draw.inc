@@ -127,6 +127,7 @@ static void draw_outline(int x, int y, int hue, int a) {   // the landing hint
     }
 }
 
+static int mini_alpha = 30;
 static void draw_mini(int x, int y, int cs, int hue, int ch, bool bomb) {
     if (y + cs <= band_y0 || y >= band_y1 || x + cs <= clip_x0 || x >= clip_x1) return;
     uint16_t base = bomb ? rgb(210, 80, 50) : rgb(HUES[hue][0], HUES[hue][1], HUES[hue][2]);
@@ -139,10 +140,10 @@ static void draw_mini(int x, int y, int cs, int hue, int ch, bool bomb) {
             if (!in_clip(xx)) continue;
             uint16_t col = (r == 1 || c == 1) ? hi : (r == cs - 2 || c == cs - 2) ? lo : base;
             uint16_t *p = &PIX(xx, yy);
-            *p = blend565(*p, col, 30);
+            *p = blend565(*p, col, mini_alpha);
         }
     }
-    if (ch) draw_glyph(a11_font_get(0, true), ch, x + (cs - 6) / 2, y + (cs - 12) / 2, hue_dark_text(hue) ? rgb(14, 18, 38) : rgb(255, 255, 255), 32);
+    if (ch) draw_glyph(a11_font_get(0, true), ch, x + (cs - 6) / 2, y + (cs - 12) / 2, hue_dark_text(hue) ? rgb(14, 18, 38) : rgb(255, 255, 255), mini_alpha + 2 > 32 ? 32 : mini_alpha + 2);
 }
 
 static void add_glow(int cx, int cy, int r, int g, int b, int amt /*0..256*/) {
@@ -466,10 +467,44 @@ static void draw_effects_band(void) {
 static const a11_font_t *F_S, *F_M, *F_L;
 static char numbuf[16];
 static const char *fmt_int(int32_t v) { snprintf(numbuf, sizeof numbuf, "%ld", (long)v); return numbuf; }
-static void panel_l(int *x0, int *y0, int *x1, int *y1) { *x1 = bx0 - RB - 6; *x0 = *x1 - 92; if (*x0 < 2) *x0 = 2; *y0 = 6; *y1 = 306; }
-static void panel_r(int *x0, int *y0, int *x1, int *y1) { *x0 = bx1 + RB + 6; *x1 = *x0 + 92; if (*x1 > SW - 4) *x1 = SW - 4; *y0 = 6; *y1 = 306; }
+static void panel_l(int *x0, int *y0, int *x1, int *y1) { *x1 = bx0 - RB - 6; *x0 = *x1 - 92; if (*x0 < 2) *x0 = 2; *y0 = 6; *y1 = SH + 10; }
+static void panel_r(int *x0, int *y0, int *x1, int *y1) { *x0 = bx1 + RB + 6; *x1 = *x0 + 92; if (*x1 > SW - 4) *x1 = SW - 4; *y0 = 6; *y1 = SH + 10; }
 
 // The words made so far are listed on the left. Everything else, level, score, the place, and what comes next, is on the right.
+// Packs the three next pieces into a small grid of cells without overlap, scanning from the top and starting from the right for every second piece.
+// gap 1 asks for an empty cell between pieces, gap 0 lets them touch. Returns false if they do not all fit.
+static bool next_pack(int cs, int gw, int gh, int gap, int pos[3][2]) {
+    (void)cs;
+    static bool occ[12][8];
+    if (gw > 8 || gh > 12 || gw < 1) return false;
+    memset(occ, 0, sizeof occ);
+    int ymin = 0;
+    for (int n = 0; n < 3; n++) {
+        const Piece *p = &nextq[n];
+        const Shape *s = &shapes[p->shape];
+        int w = s->w[p->rot], h = s->h[p->rot];
+        bool placed = false;
+        for (int y = ymin; y + h <= gh && !placed; y++) for (int xi = 0; xi + w <= gw && !placed; xi++) {
+            int x = (n & 1) ? gw - w - xi : xi;
+            bool fit = true;
+            for (int i = 0; i < s->n && fit; i++) {
+                int cx = x + s->c[p->rot][i].x, cy = y + s->c[p->rot][i].y;
+                if (occ[cy][cx]) { fit = false; break; }
+                if (gap) {
+                    static const int8_t N[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                    for (int k = 0; k < 4; k++) { int nx = cx + N[k][0], ny = cy + N[k][1]; if (nx >= 0 && nx < gw && ny >= 0 && ny < gh && occ[ny][nx]) fit = false; }
+                }
+            }
+            if (!fit) continue;
+            for (int i = 0; i < s->n; i++) occ[y + s->c[p->rot][i].y][x + s->c[p->rot][i].x] = true;
+            pos[n][0] = x; pos[n][1] = y; placed = true;
+        }
+        if (!placed) return false;
+        ymin = pos[n][1];   // the next one starts no higher than this one, so they stay in order
+    }
+    return true;
+}
+
 static void draw_hud_band(void) {
     uint16_t dim = rgb(196, 206, 232), br = rgb(246, 248, 255);
     int px0, py0, px1, py1;
@@ -501,28 +536,35 @@ static void draw_hud_band(void) {
     draw_text_sh(F_S, lx, 98, l1, nc, 30);
     draw_text_sh(F_S, lx, 110, l2, nc, 30);
     draw_text_sh(F_S, lx, 126, "NEXT", dim, 30);
-    int tot = 0;
-    for (int n = 0; n < 3; n++) tot += shapes[nextq[n].shape].h[nextq[n].rot];
-    int cs = (232 - 140 - 3 * 7) / (tot ? tot : 1);   // the cell size that fits all three, down to a small one when they are tall
-    cs = cs > 13 ? 13 : cs < 7 ? 7 : cs;
-    int y = 140;
-    for (int n = 0; n < 3; n++) {
-        const Piece *p = &nextq[n];
-        const Shape *s = &shapes[p->shape];
-        for (int i = 0; i < s->n; i++) draw_mini(lx + s->c[p->rot][i].x * cs, y + s->c[p->rot][i].y * cs, cs, p->hue, (p->bomb || cs < 11) ? 0 : p->letters[i], p->bomb);
-        y += s->h[p->rot] * cs + 7;
+    {   // the three next pieces, with their letters, packed into the free space so they never overlap, in order from the top and staggered left and right
+        int aw = rx - lx, ah = 262 - 138, pos[3][2], cs = 12, gw = 0;
+        bool ok = false;
+        for (cs = 12; cs >= 7 && !ok; cs--) {
+            gw = aw / cs;
+            for (int gap = 1; gap >= 0 && !ok; gap--) ok = next_pack(cs, gw, ah / cs, gap, pos);
+            if (ok) break;
+        }
+        if (!ok) { cs = 7; gw = aw / cs; next_pack(cs, gw, ah / cs, 0, pos); }
+        int ox = lx + (aw - gw * cs) / 2;
+        for (int n = 0; n < 3; n++) {
+            const Piece *p = &nextq[n];
+            const Shape *s = &shapes[p->shape];
+            for (int i = 0; i < s->n; i++) draw_mini(ox + (pos[n][0] + s->c[p->rot][i].x) * cs, 138 + (pos[n][1] + s->c[p->rot][i].y) * cs, cs, p->hue, (p->bomb || cs < 11) ? 0 : p->letters[i], p->bomb);
+        }
     }
-    {   // the bank, lower right, a plate behind a plate, set diagonally off one another like cards on two layers
-        fabric_rect(px0 + 16, 236, px1 - 1, 288, fab_ribbon, 20, 18, false);
-        fabric_rect(px0 + 3, 250, px1 - 14, 303, fab_panel, 31, 24, true);
-        draw_text_sh(F_S, px0 + 9, 253, "BANK", dim, S.bank_used ? 18 : 30);
+    {   // the bank, lower right, loose: the piece with a faint copy behind it up and to the left, like a second layer, no plates
+        draw_text_sh(F_S, lx, 270, "BANK", dim, S.bank_used ? 16 : 26);
         if (S.bank_has) {
             const Shape *s = &shapes[S.bank.shape];
-            int bcs = (303 - 268 - 4) / s->h[S.bank.rot];
-            int wfit = (px1 - 14 - px0 - 3 - 12) / s->w[S.bank.rot];
-            bcs = bcs > wfit ? wfit : bcs; bcs = bcs > 12 ? 12 : bcs < 5 ? 5 : bcs;
-            for (int i = 0; i < s->n; i++) draw_mini(px0 + 9 + s->c[S.bank.rot][i].x * bcs, 268 + s->c[S.bank.rot][i].y * bcs, bcs, S.bank.hue, (S.bank.bomb || bcs < 11) ? 0 : S.bank.letters[i], S.bank.bomb);
-            if (S.bank_used) shade_rect(px0 + 3, 250, px1 - 14 - px0 - 3, 53, rgb(2, 4, 12), 14);   // already used for this piece
+            int bcs = 52 / s->h[S.bank.rot];
+            int wfit = (rx - lx) / s->w[S.bank.rot];
+            bcs = bcs > wfit ? wfit : bcs; bcs = bcs > 12 ? 12 : bcs < 6 ? 6 : bcs;
+            int bx = rx - s->w[S.bank.rot] * bcs, by = SH - 6 - s->h[S.bank.rot] * bcs;
+            mini_alpha = S.bank_used ? 7 : 12;
+            for (int i = 0; i < s->n; i++) draw_mini(bx - 6 + s->c[S.bank.rot][i].x * bcs, by - 6 + s->c[S.bank.rot][i].y * bcs, bcs, S.bank.hue, 0, S.bank.bomb);
+            mini_alpha = S.bank_used ? 16 : 30;
+            for (int i = 0; i < s->n; i++) draw_mini(bx + s->c[S.bank.rot][i].x * bcs, by + s->c[S.bank.rot][i].y * bcs, bcs, S.bank.hue, (S.bank.bomb || bcs < 11) ? 0 : S.bank.letters[i], S.bank.bomb);
+            mini_alpha = 30;
         }
     }
     if (banner_t > 0 && banner[0]) {   // the word that just cleared, big, fading

@@ -274,6 +274,15 @@ int main(int argc, char **argv) {
       cw_active = 2; for (int i = 0; i < 40; i++) step_frame(false, true, argv[2], i == 39 ? "bankshot" : NULL);
       for (int cw = 1; cw < NCW; cw++) { colorway_build(cw); int dark = 0; for (int i = 0; i < NHUE; i++) dark += HUES[i][0] * 30 + HUES[i][1] * 59 + HUES[i][2] * 11 < 13800; printf("colorway %d %s: %d of 32 shades take white letters\n", cw, NM_COLORS[cw], dark); }
       cw_active = 1; colorway_build(1); game_reset(false); }
+    { // can three random next pieces always be packed, and at which cell size
+      int hist[14] = {0}; int pos[3][2];
+      for (int k = 0; k < 3000; k++) {
+        for (int n = 0; n < 3; n++) make_piece(&S.nextq[n]);
+        int got = 0;
+        for (int cs = 12; cs >= 7 && !got; cs--) { int gw = 78 / cs; for (int gap = 1; gap >= 0 && !got; gap--) if (next_pack(cs, gw, 124 / cs, gap, pos)) got = cs; }
+        hist[got]++;
+      }
+      printf("next packing, cell size 12/11/10/9/8/7/none: %d %d %d %d %d %d %d\n", hist[12], hist[11], hist[10], hist[9], hist[8], hist[7], hist[0]); }
     { int saved_min = min_blocks, saved_max = max_blocks, bad = 0, bombs = 0, spelled = 0, total_p = 4000;   // Min and Max blocks, bombs and spelled pieces
       min_blocks = 3; max_blocks = 4;
       for (int i = 0; i < total_p; i++) { Piece p; make_piece(&p); if (p.bomb) { bombs++; continue; } int sz = shapes[p.shape].n; if (sz < 3 || sz > 4) bad++; }
