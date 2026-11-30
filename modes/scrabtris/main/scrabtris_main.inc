@@ -325,6 +325,15 @@ int main(int argc, char **argv) {
       opt_change(O_DAY, 1); int a = day_min; key_big = true; opt_change(O_DAY, 1); int b = day_min; opt_change(O_DAY, -1); opt_change(O_DAY, -1); int c2 = day_min;
       day_min = 119; key_big = true; opt_change(O_DAY, 1); int w = day_min; day_min = 3; opt_change(O_DAY, -1); int w2 = day_min;
       printf("day length: 30 +1 = %d, +10 = %d, then -20 = %d, 119 +10 wraps to %d, 3 -10 wraps to %d\n", a, b, c2, w, w2); key_big = false; day_min = saved; }
+    { // pushed sideways into blocks the piece slips down and under, never up and over
+      game_reset(false); memset(board, 0, sizeof board);
+      cur.shape = (uint8_t)by_size[1][0]; cur.rot = 0; cur.bomb = false; cur.px = 2; cur.py = 5;
+      board[5][3].ch = 'A';
+      bool r1 = try_move(1) && cur.px == 3 && cur.py == 6;
+      cur.px = 2; cur.py = 5; board[6][3].ch = 'B';
+      bool r2 = !try_move(1) && cur.px == 2 && cur.py == 5;
+      printf("slip: sideways into a block with room under it goes under %s, with no room it stays and never goes up %s\n", r1 ? "ok" : "BAD", r2 ? "ok" : "BAD");
+      game_reset(false); }
     { int ss = start_idx, su = speed_idx, lv = level, qq = quality;   // how much animation is left at each pace
       printf("animation share, level 1 / 8 / 15 / 25:");
       for (int st = 2; st <= 4; st += 2) { start_idx = st; speed_idx = 4; printf("  start %s, speed up Normal:", START_NAME[st]); for (int L = 1; L <= 25; L += (L == 1 ? 7 : L == 8 ? 7 : 10)) { level = L; printf(" %.2f", anim_scale()); } }

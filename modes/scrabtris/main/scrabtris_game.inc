@@ -87,18 +87,26 @@ static void queue_fill(void) { for (int i = 0; i < 3; i++) make_piece(&nextq[i])
 static bool grounded(void) { return !fits(&cur, cur.rot, cur.px, cur.py + 1); }
 static void touch_lock(void) { if (lock_resets < 12 && grounded()) { lock_t = 0; lock_resets++; } }
 static bool try_move(int dx) {
-    if (!fits(&cur, cur.rot, cur.px + dx, cur.py)) return false;
-    cur.px = (int8_t)(cur.px + dx);
-    slide_x = clampf(slide_x - dx * CELL * anim_scale(), -1.6f * CELL, 1.6f * CELL);   // the piece glides into the new place, less as the game speeds up
-    touch_lock();
-    return true;
+    if (fits(&cur, cur.rot, cur.px + dx, cur.py)) {
+        cur.px = (int8_t)(cur.px + dx);
+        slide_x = clampf(slide_x - dx * CELL * anim_scale(), -1.6f * CELL, 1.6f * CELL);   // the piece glides into the new place, less as the game speeds up
+        touch_lock();
+        return true;
+    }
+    if (fits(&cur, cur.rot, cur.px + dx, cur.py + 1)) {   // pushed sideways against blocks: it slips down and under, never up and over
+        cur.px = (int8_t)(cur.px + dx); cur.py++; fall_t = 0;
+        slide_x = clampf(slide_x - dx * CELL * anim_scale(), -1.6f * CELL, 1.6f * CELL);
+        touch_lock();
+        return true;
+    }
+    return false;
 }
 static bool try_rotate(int dir) {
     const Shape *s = &shapes[cur.shape];
     int nr = (cur.rot + (dir > 0 ? 1 : 3)) & 3;
     int nx = cur.px + ((int)s->w[cur.rot] - (int)s->w[nr]) / 2, ny = cur.py + ((int)s->h[cur.rot] - (int)s->h[nr]) / 2;
-    static const int8_t KX[] = {0, -1, 1, -2, 2}, KY[] = {0, 1, -1};   // a piece that does not fit is nudged down under things before it is ever lifted over them
-    for (int ky = 0; ky < 3; ky++) for (int kx = 0; kx < 5; kx++) {
+    static const int8_t KX[] = {0, -1, 1, -2, 2}, KY[] = {0, 1};   // a piece that does not fit is nudged sideways or down under things, never lifted over them
+    for (int ky = 0; ky < 2; ky++) for (int kx = 0; kx < 5; kx++) {
         if (fits(&cur, nr, nx + KX[kx], ny + KY[ky])) {
             cur.rot = (uint8_t)nr; cur.px = (int8_t)(nx + KX[kx]); cur.py = (int8_t)(ny + KY[ky]);
             rot_flash = 1.0f;
