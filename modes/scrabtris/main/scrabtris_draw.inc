@@ -447,7 +447,7 @@ static void draw_board_inner(float t) {
         int sx = (int)S.slide_x, wh = (int)(S.rot_flash * 10);
         if (S.optv[O_GHOST] && S.ghost_y > cur.py) for (int i = 0; i < s->n; i++) draw_outline(bx0 + (cur.px + s->c[cur.rot][i].x) * CELL, by0 + (S.ghost_y + s->c[cur.rot][i].y) * CELL, cur.hue, 10);
         for (int i = 0; i < s->n; i++) {
-            int px = bx0 + (cur.px + s->c[cur.rot][i].x) * CELL + sx, py = by0 + (int)((cur.py + s->c[cur.rot][i].y + frac) * CELL);
+            int px = bx0 + (cur.px + s->c[cur.rot][i].x) * CELL + sx + (int)S.flip_x[i], py = by0 + (int)((cur.py + s->c[cur.rot][i].y + frac) * CELL);
             if (cur.bomb) draw_bomb(px, py, t, 32); else draw_block(px, py, cur.hue, cur.letters[i], wh, 32);
         }
     }
@@ -879,7 +879,7 @@ static void board_rects(void) {
         float frac = S.grounded ? 0 : clampf(S.fall_t / S.fall_iv, 0, 0.98f);
         int sx = (int)S.slide_x, x0 = SW, y0 = SH, x1 = 0, y1 = 0, gx0 = SW, gy0 = SH, gx1 = 0, gy1 = 0;
         for (int i = 0; i < s->n; i++) {
-            int px = bx0 + (cur.px + s->c[cur.rot][i].x) * CELL + sx, py = by0 + (int)((cur.py + s->c[cur.rot][i].y + frac) * CELL);
+            int px = bx0 + (cur.px + s->c[cur.rot][i].x) * CELL + sx + (int)S.flip_x[i], py = by0 + (int)((cur.py + s->c[cur.rot][i].y + frac) * CELL);
             x0 = px < x0 ? px : x0; y0 = py < y0 ? py : y0; x1 = px + CELL > x1 ? px + CELL : x1; y1 = py + CELL > y1 ? py + CELL : y1;
             int gx = bx0 + (cur.px + s->c[cur.rot][i].x) * CELL, gy = by0 + (S.ghost_y + s->c[cur.rot][i].y) * CELL;
             gx0 = gx < gx0 ? gx : gx0; gy0 = gy < gy0 ? gy : gy0; gx1 = gx + CELL > gx1 ? gx + CELL : gx1; gy1 = gy + CELL > gy1 ? gy + CELL : gy1;

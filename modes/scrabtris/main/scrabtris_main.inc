@@ -177,6 +177,8 @@ static int mismatches;
 static long steady_bytes, steady_frames, wide_frames;
 // One frame: the rules run three steps of 1/100 s, the picture is drawn, and the result is checked against a complete redraw.
 static void step_frame(bool bot, bool check, const char *dir, const char *snap) {
+    static int flipcount;
+    if (state == ST_PLAY && phase == PH_DROP && ++flipcount % 41 == 0) game_key(K_ENTER, true);   // now and then a flip, so its slide is drawn and checked too
     for (int i = 0; i < 3; i++) {
         if (state == ST_PLAY && bot && phase == PH_DROP && !cur.bomb && cur.py <= 1) bot_place();
         else if (state == ST_PLAY && bot && phase == PH_DROP && cur.bomb && cur.py <= 1) { cur.px = (int8_t)irange(0, bw - 1); cur.py = BROWS - 1; while (cur.py > 0 && !fits(&cur, cur.rot, cur.px, cur.py)) cur.py--; lock_t = 10; }
@@ -318,6 +320,12 @@ int main(int argc, char **argv) {
       }
       printf("flips: %d shape turns tried, %d could not flip, %d wrong\n", total, missing, bad);
       game_reset(false); }
+    { int ss = start_idx, su = speed_idx, lv = level, qq = quality;   // how much animation is left at each pace
+      printf("animation share, level 1 / 8 / 15 / 25:");
+      for (int st = 2; st <= 4; st += 2) { start_idx = st; speed_idx = 4; printf("  start %s, speed up Normal:", START_NAME[st]); for (int L = 1; L <= 25; L += (L == 1 ? 7 : L == 8 ? 7 : 10)) { level = L; printf(" %.2f", anim_scale()); } }
+      printf("\n");
+      level = 1; quality = 1; printf("under load (quality 1) at level 1: %.2f, quality 2: ", anim_scale()); quality = 2; printf("%.2f\n", anim_scale());
+      start_idx = ss; speed_idx = su; level = lv; quality = qq; }
     { int saved_min = min_blocks, saved_max = max_blocks, bad = 0, bombs = 0, spelled = 0, total_p = 4000;   // Min and Max blocks, bombs and spelled pieces
       min_blocks = 3; max_blocks = 4;
       for (int i = 0; i < total_p; i++) { Piece p; make_piece(&p); if (p.bomb) { bombs++; continue; } int sz = shapes[p.shape].n; if (sz < 3 || sz > 4) bad++; }

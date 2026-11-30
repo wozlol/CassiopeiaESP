@@ -379,6 +379,7 @@ static bool held_left, held_right, held_down, soft_block;
 static float das_t;
 static bool flip_pending;                 // a flip pressed between pieces, done as the next one appears
 static int irs_pending;                   // a turn pressed between pieces, done as the next one appears
+static float flip_off[6], flip_t;         // a flip: each block starts where it was and slides to its new place with a wiggle
 static float slide_x, rot_flash;          // for showing a move: the piece slides in, a turn flashes
 static float fx_l, fx_r, fx_d;            // key lights on the frame, 1 is just pressed
 static bool fx_l_bad, fx_r_bad;           // the move was blocked
@@ -1148,6 +1149,7 @@ typedef struct {
     bool bank_has, bank_used;
     float shake;
     int cw;
+    float flip_x[6];
 } Snap;
 static Snap S;
 

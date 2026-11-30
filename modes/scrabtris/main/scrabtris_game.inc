@@ -20,6 +20,14 @@ static float fall_interval(void) {
     float iv = START_SEC[start_idx] * powf(SPEED_STEP[speed_idx], (float)(level - 1));
     return iv < 0.3f ? 0.3f : iv;
 }
+// How much the extra animations (the glide, the flip wiggle, the shake of a row going) may show. Playing comes first: they fade out as the game gets faster
+// and are gone when a row takes a third of a second to fall, and they give way earlier when the picture is already under load.
+static float anim_scale(void) {
+    float s = clampf((fall_interval() - 0.35f) / 0.65f, 0, 1);
+    if (quality >= 2) return 0;
+    if (quality == 1) s *= 0.5f;
+    return s;
+}
 static void layout(void) {
     bx0 = (SW - bw * CELL) / 2; bx1 = bx0 + bw * CELL;
     by0 = BOARD_Y0; by1 = by0 + BROWS * CELL;
@@ -81,7 +89,7 @@ static void touch_lock(void) { if (lock_resets < 12 && grounded()) { lock_t = 0;
 static bool try_move(int dx) {
     if (!fits(&cur, cur.rot, cur.px + dx, cur.py)) return false;
     cur.px = (int8_t)(cur.px + dx);
-    slide_x = clampf(slide_x - dx * CELL, -1.6f * CELL, 1.6f * CELL);   // the piece glides into the new place
+    slide_x = clampf(slide_x - dx * CELL * anim_scale(), -1.6f * CELL, 1.6f * CELL);   // the piece glides into the new place, less as the game speeds up
     touch_lock();
     return true;
 }
@@ -119,10 +127,14 @@ static bool piece_flip(void) {
             if (got != want) continue;
             Piece q = cur;
             q.shape = (uint8_t)t; q.rot = (uint8_t)r;
-            for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) if (mx[i] == u->c[r][j].x && my[i] == u->c[r][j].y) q.letters[j] = cur.letters[i];
+            float offs[6] = {0};
+            for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) if (mx[i] == u->c[r][j].x && my[i] == u->c[r][j].y) { q.letters[j] = cur.letters[i]; offs[j] = (float)((cur.px + s->c[cur.rot][i].x) - (cur.px + u->c[r][j].x)); }
             static const int8_t KX[] = {0, -1, 1};
             for (int k = 0; k < 3; k++) {
                 if (!fits(&q, r, cur.px + KX[k], cur.py)) continue;
+                float sc = anim_scale();
+                for (int j = 0; j < 6; j++) flip_off[j] = (offs[j] - KX[k]) * CELL * sc;   // from where each block was, in pixels, smaller and then none as the game speeds up
+                flip_t = sc > 0.05f ? 0.34f : 0;
                 cur = q; cur.px = (int8_t)(cur.px + KX[k]);
                 rot_flash = 1.0f;
                 touch_lock();
@@ -312,9 +324,9 @@ static void start_clear(bool bomb) {
         for (int i = 0; i < np; i++) { float a = frange(0, 6.28f), v = frange(30, 70 + bomb_r * 25); part_add(cx, cy, cosf(a) * v, sinf(a) * v - 20, frange(0.5f, 1.1f), 0, 255, irange(150, 230), irange(60, 120)); }
     }
     if (lines > 0 || bomb) {   // a row going shakes the board at once, hard, for a short moment
-        shake_amp = fminf(5.0f + 3.0f * lines + (bomb ? 4.0f * bomb_r : 0.0f), 16.0f);
-        shake_dur = shake_t = 0.45f;
-    } else if (word_n) { shake_amp = 3.0f; shake_dur = shake_t = 0.25f; }
+        shake_amp = fminf(5.0f + 3.0f * lines + (bomb ? 4.0f * bomb_r : 0.0f), 16.0f) * anim_scale();
+        shake_dur = shake_t = shake_amp >= 1 ? 0.45f : 0;
+    } else if (word_n) { shake_amp = 3.0f * anim_scale(); shake_dur = shake_t = shake_amp >= 1 ? 0.25f : 0; }
     fly_excite = quality == 0 ? 1.0f : 0.0f;
     phase = PH_FLASH; phase_t = 0;
 }
@@ -407,6 +419,10 @@ static void game_key(int code, bool down) {
             else if (code == K_ESC) platform_loader();
             break;
         case ST_PLAY:
+            if (code == K_LEFT || code == K_RIGHT || code == K_DOWN || code == K_UP || code == K_X || code == K_Z || code == K_SLASH || code == K_CAPS) {
+                flip_t = 0;   // a key for the piece always comes first: the flip slide stops and the shake dies down at once
+                if (shake_t > 0.06f) shake_t = 0.06f;
+            }
             if (code == K_LEFT) {
                 held_left = true; move_dir = -1; das_t = DAS_DELAY; fx_l = 1; fx_l_bad = false;
                 if (phase == PH_DROP && !try_move(-1)) fx_l_bad = true;
@@ -456,12 +472,13 @@ static void game_update(float dt) {
     if (held_left && fx_l < 0.55f) fx_l = 0.55f;
     if (held_right && fx_r < 0.55f) fx_r = 0.55f;
     if (held_down && !soft_block && fx_d < 0.55f) fx_d = 0.55f;
-    slide_x *= expf(-dt * 26.0f);
-    if (fabsf(slide_x) < 0.4f) slide_x = 0;
-    rot_flash = fmaxf(0, rot_flash - dt * 6.0f);
     if (shake_t > 0) { shake_t -= dt; if (shake_t < 0) shake_t = 0; }
     if (state == ST_OVER) { over_t += dt; return; }
     if (state != ST_PLAY) return;
+    slide_x *= expf(-dt * 26.0f);   // the piece's glide, turn flash and flip slide only run while playing, so a pause or menu freezes them as they are
+    if (fabsf(slide_x) < 0.4f) slide_x = 0;
+    rot_flash = fmaxf(0, rot_flash - dt * 6.0f);
+    if (flip_t > 0) { flip_t -= dt; if (flip_t < 0) flip_t = 0; }
     if (move_dir) {   // held side key: first move at once when pressed, then after a short wait it repeats
         das_t -= dt;
         while (das_t <= 0) {
@@ -525,6 +542,10 @@ static void snap_take(void) {
     S.banner_t = banner_t; S.banner_life = banner_life; S.lvl_t = lvl_t; S.over_t = over_t; S.fall_t = fall_t;
     S.bank = bank; S.bank_has = bank_has; S.bank_used = bank_used; S.cw = cw_active;
     S.shake = shake_t > 0 ? shake_amp * (shake_t / shake_dur) : 0;
+    for (int j = 0; j < 6; j++) {   // a quick wiggly slide: a spring that settles in about a third of a second
+        float e = 0.34f - flip_t;
+        S.flip_x[j] = flip_t > 0 ? flip_off[j] * expf(-9.0f * e) * cosf(22.0f * e) : 0;
+    }
     S.slide_x = slide_x; S.rot_flash = rot_flash; S.fx_l = fx_l; S.fx_r = fx_r; S.fx_d = fx_d;
     S.held_left = held_left; S.held_right = held_right; S.held_down = held_down; S.fx_l_bad = fx_l_bad; S.fx_r_bad = fx_r_bad;
     bool soft = held_down && !soft_block;
