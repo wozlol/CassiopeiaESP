@@ -39,6 +39,11 @@ static rec_t *recs;
 static int nrecs;
 static uint8_t kf[32], ki[32];
 static bool is_open;
+static rec_t *alloc_records(void) {
+    rec_t *p = big_alloc(MAXREC * sizeof *p);
+    if (p) memset(p, 0, MAXREC * sizeof *p);
+    return p;
+}
 static volatile bool receiving;
 void vault_set_dir(const char *d) { snprintf(dir, sizeof dir, "%s", d); }
 void vault_set_receiving(bool on) { receiving = on; }
@@ -80,7 +85,7 @@ static bool derive(const char *pw, const uint8_t salt[16], uint32_t m, uint32_t 
 static bool save_index(void) {
     size_t n = 4;
     for (int i = 0; i < nrecs; i++) n += 8 + 8 + 2 + strlen(recs[i].name);
-    uint8_t *plain = malloc(n);
+    uint8_t *plain = big_alloc(n);
     if (!plain) return false;
     uint8_t *p = plain;
     uint32_t c = (uint32_t)nrecs;
@@ -92,7 +97,7 @@ static bool save_index(void) {
         memcpy(p, &nl, 2); p += 2;
         memcpy(p, recs[i].name, nl); p += nl;
     }
-    uint8_t *file = malloc(24 + 16 + n);
+    uint8_t *file = big_alloc(24 + 16 + n);
     if (!file) { free(plain); return false; }
     RANDOM(file, 24);
     crypto_aead_lock(file + 40, file + 24, ki, file, NULL, 0, plain, n);
@@ -111,12 +116,12 @@ static bool load_index(void) {
     char pi[200];
     path_of(pi, sizeof pi, "i");
     FILE *f = fopen(pi, "rb");
-    if (!f) { free(recs); recs = calloc(MAXREC, sizeof *recs); nrecs = 0; return recs != NULL; }   // nothing was put in yet
+    if (!f) { free(recs); recs = alloc_records(); nrecs = 0; return recs != NULL; }   // nothing was put in yet
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (sz < 44) { fclose(f); return false; }
-    uint8_t *file = malloc((size_t)sz), *plain = malloc((size_t)sz);
+    uint8_t *file = big_alloc((size_t)sz), *plain = big_alloc((size_t)sz);
     bool ok = file && plain && fread(file, 1, (size_t)sz, f) == (size_t)sz;
     fclose(f);
     if (ok) ok = crypto_aead_unlock(plain, file + 24, ki, file, NULL, 0, file + 40, (size_t)sz - 40) == 0;
@@ -125,7 +130,7 @@ static bool load_index(void) {
         const uint8_t *p = plain, *end = plain + (sz - 40);
         uint32_t c;
         memcpy(&c, p, 4); p += 4;
-        recs = calloc(MAXREC, sizeof *recs);
+        recs = alloc_records();
         ok = recs != NULL && c <= MAXREC;
         for (uint32_t i = 0; ok && i < c; i++) {
             uint16_t nl;
@@ -171,7 +176,7 @@ bool vault_create(const char *pw) {
     FILE *f = fopen(p, "wb");
     bool ok = f && fwrite(hd, 1, sizeof hd, f) == sizeof hd;
     if (f) fclose(f);
-    recs = calloc(MAXREC, sizeof *recs);
+    recs = alloc_records();
     is_open = ok && recs != NULL;
     if (is_open) ok = save_index(); else ok = false;
     if (!ok) vault_lock();

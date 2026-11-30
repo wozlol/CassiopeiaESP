@@ -1,5 +1,7 @@
 CassiopeiaESP firmware, TEST BUILD.
 
+Version 0.5.148: mode1.bin and library.bin allocate the vault file list and index buffers in PSRAM, fixing silent creation/unlock failures caused by an 816 KB allocation in internal memory. Unlock failures stay on the password screen with a message, an unlocked vault is titled Vault, and Receive files is always in its menu (Library explains that uploads use Terminal). Closing Receive refreshes the file list. Host tests cover creation, wrong and correct passwords, upload, replacement, deletion and recovery from an old creation failure that left only a header.
+
 Version 0.5.147: mode1.bin and library.bin show d delete in the file list and accept Ctrl Backspace to request deletion in Terminal, Library and Vault. Press y to confirm; any other key cancels. Folders include everything inside. The Reddit helper and unfinished handheld work are saved separately on the reddit-experiments branch. Both firmware images built successfully; not yet checked on the handheld. Other images remain at their previous versions.
 
 What this is: the loader and three programs for the ESP32-S3 board in the Casio A-11 handheld, with the bootloader and the partition table. Mode 1 is the terminal with the web admin page, the Library is the reader, media viewer and file manager, Asciiroids III is a 3D text space game, Scrabtris is a slow falling-block game with letters and words.

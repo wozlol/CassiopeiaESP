@@ -248,7 +248,7 @@ static void popup_open_list(void) {   // every key of the list that the line at 
         if (nents) pop.items[n++] = (popup_item_t){"d", "Delete", 'd'};
         pop.items[n++] = (popup_item_t){"t", "New text file", 't'};
         if (nents && !ents[bsel].dir) pop.items[n++] = (popup_item_t){"i", "Edit text", 'i'};
-        if (receive_handler) pop.items[n++] = (popup_item_t){"r", "Receive files", 'r'};
+        pop.items[n++] = (popup_item_t){"r", "Receive files", 'r'};
         pop.items[n++] = (popup_item_t){"z", "Erase, new password", 'z'};
         pop.items[n++] = (popup_item_t){"GUI", "Back", POP_BACK};
         pop.n = n;
@@ -347,7 +347,7 @@ static void hearts_toggle(int idx) {
 static void browse(const char *dir) {
     if (vault_unlocked() && strncmp(dir, VAULT_MOUNT, strlen(VAULT_MOUNT))) { imgview_cache_free(); vault_lock(); }   // leaving the vault locks it, after what was being made in the background is done
     if (!ents) ents = heap_caps_calloc(MAX_ENT, sizeof(ent_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    snprintf(cwd, sizeof cwd, "%s", dir);
+    if (dir != cwd) snprintf(cwd, sizeof cwd, "%s", dir);
     nents = 0; bsel = 0; btop = 0;
     DIR *d = opendir(dir);
     if (!d) return;
@@ -681,7 +681,8 @@ static void draw_screen(void) {
         footer("Any key to go on");
         return;
     }
-    snprintf(b, sizeof b, "Files  %.200s", cwd + strlen(ROOT));
+    if (in_vault()) snprintf(b, sizeof b, "Vault  %.200s", cwd + strlen(VAULT_MOUNT));
+    else snprintf(b, sizeof b, "Files  %.200s", cwd + strlen(ROOT));
     header(b);
     const char *hint = state == ST_POPUP ? "Enter picks  Esc closes" : "Enter open  d delete  Esc up  m menu";
     last_foot_n = foot_n_for(hint);
@@ -749,7 +750,11 @@ static void key_list(uint16_t code) {
     if (ctrl && alt && code == 22) { vault_from_start = false; vault_begin(); return; }   // Ctrl Alt S
     if (in_vault() && (c == 'x' || c == 'p' || c == 'n' || c == 'c')) return;   // the vault is read, deleted from and filled from the computer only
     if (in_vault() && c == 'z') { state = ST_VERASE; return; }
-    if (in_vault() && c == 'r' && receive_handler) {
+    if (in_vault() && c == 'r') {
+        if (!receive_handler) {
+            msg_show("%s", "Receive files is in Terminal. Open Terminal, GUI then Files, press Ctrl Alt S to unlock the vault, then m and Receive files.");
+            return;
+        }
         const char *u = receive_handler(true);
         snprintf(vurl, sizeof vurl, "%s", u ? u : "");
         state = ST_VRECV;
@@ -847,7 +852,8 @@ static void key_vault(uint16_t code) {
             draw();   // checking the password takes a moment
             bool ok = vault_unlock(vpw);
             memset(vpw, 0, sizeof vpw); vpwl = 0;
-            if (ok) { browse(VAULT_MOUNT); state = ST_LIST; vmsg[0] = 0; } else vault_leave();   // a wrong one just closes, nothing says why
+            if (ok) { browse(VAULT_MOUNT); state = ST_LIST; vmsg[0] = 0; }
+            else snprintf(vmsg, sizeof vmsg, "Could not unlock. Check password and card.");
         } else if (state == ST_VNEW) {
             if (vpwl < 8) snprintf(vmsg, sizeof vmsg, "At least 8 characters.");
             else { memcpy(vpw1, vpw, sizeof vpw); memset(vpw, 0, sizeof vpw); vpwl = 0; state = ST_VNEW2; }
@@ -858,7 +864,8 @@ static void key_vault(uint16_t code) {
                 draw();
                 bool ok = vault_create(vpw);
                 memset(vpw, 0, sizeof vpw); memset(vpw1, 0, sizeof vpw1); vpwl = 0;
-                if (ok) { browse(VAULT_MOUNT); state = ST_LIST; vmsg[0] = 0; } else vault_leave();
+                if (ok) { browse(VAULT_MOUNT); state = ST_LIST; vmsg[0] = 0; }
+                else { state = ST_VNEW; snprintf(vmsg, sizeof vmsg, "Could not create vault. Check card and free memory."); }
             }
         }
         return;
@@ -963,7 +970,7 @@ static void handle_key(a11_event_t ev) {
             else state = ST_LIST;
             break;
         case ST_VRECV:
-            if (code == HID_ESC || code == HID_ENTER) { if (receive_handler) receive_handler(false); state = ST_LIST; }
+            if (code == HID_ESC || code == HID_ENTER) { if (receive_handler) receive_handler(false); state = ST_LIST; browse(cwd); }
             break;
         case ST_POPUP: {
             if (alt && code == HID_UP) code = HID_PGUP; else if (alt && code == HID_DOWN) code = HID_PGDN;
