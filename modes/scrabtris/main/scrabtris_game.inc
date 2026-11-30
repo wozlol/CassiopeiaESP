@@ -386,7 +386,8 @@ static void finish_flash(void) {
 static void opt_change(int i, int d) {
     const OptDef *o = &OPTS[i];
     int n = o->hi - o->lo + 1;
-    *o->val = o->lo + (*o->val - o->lo + n + d) % n;
+    if (i == O_DAY && key_big) d *= 10;   // Shift or Ctrl: tens of minutes
+    *o->val = o->lo + (((*o->val - o->lo + d) % n) + n) % n;
     if (i == O_MIN && min_blocks > max_blocks) max_blocks = min_blocks;
     if (i == O_MAX && max_blocks < min_blocks) min_blocks = max_blocks;
     settings_set(o->key, *o->val);

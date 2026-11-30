@@ -337,18 +337,17 @@ static int spell_idx = 1;                     // pieces that arrive already spel
 static int ghost_on = 1;                      // the landing hint
 static int tint_on = 0;                       // the dim glass behind the blocks
 static int dots_on = 0;                       // the grid of dots behind the blocks
-static int day_idx = 6;                       // how fast the sky goes through a day, an index into DAY_SEC
+static int day_min = 30;                      // minutes the sky takes for a whole day, 0 stands still, up to 120
+static bool key_big;                          // Shift or Ctrl held: a setting moves in tens
 static int colors_idx = 0;                    // piece colorway, 0 picks one at random for each game
 // Every setting in one list, shown on the title screen and in the Esc menu.
 enum { O_WIDTH, O_WORDS, O_START, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, O_TINT, O_DOTS, O_COLORS, O_DAY, NOPT };
-static const float DAY_SEC[10] = {0, 28800, 14400, 7200, 3600, 2700, 1800, 900, 300, 150};   // seconds for a whole day, 0 stands still. 5 minutes is the second fastest, 30 minutes is the start
 #define NCW 12
 static const char *const NM_COLORS[NCW] = {"Random", "Classic", "Pastel", "Earth", "Primary", "Neon", "Jewel", "Ocean", "Sunset", "Candy", "Forest", "Slate"};
 static const char *const NM_WORDS[4] = {"Off", "3 letters+", "4 letters+", "5 letters+"};
 static const char *const NM_BOMBS[4] = {"None", "Rare", "Normal", "Often"};
 static const char *const NM_SPELL[3] = {"None", "Sometimes", "Often"};
 static const char *const NM_ONOFF[2] = {"Off", "On"};
-static const char *const NM_DAY[10] = {"Frozen", "8 hours", "4 hours", "2 hours", "1 hour", "45 min", "30 min", "15 min", "5 min", "2.5 min"};
 typedef struct { const char *label, *key; int *val; int lo, hi, def; const char *const *names; } OptDef;
 static const OptDef OPTS[NOPT] = {
     {"Width", "df_w", &bw_next, 4, 14, 4, NULL},
@@ -363,7 +362,7 @@ static const OptDef OPTS[NOPT] = {
     {"Board tint", "df_tn", &tint_on, 0, 1, 0, NM_ONOFF},
     {"Grid dots", "df_gd", &dots_on, 0, 1, 0, NM_ONOFF},
     {"Colors", "df_cw", &colors_idx, 0, NCW - 1, 0, NM_COLORS},
-    {"Day speed", "df_dz", &day_idx, 0, 9, 6, NM_DAY},
+    {"Day length", "df_dm", &day_min, 0, 120, 30, NULL},
 };
 static int menu_sel, menu_from;
 static Cell board[BROWS][MAXW];
@@ -1103,7 +1102,7 @@ static void sim_effects(float dt) {
         if (wx_kind != 2) w->x += sinf(w->age * 1.3f + w->ph) * 14 * dt;
     }
     // the sky, slowly: a full day takes five minutes, and a new land does not reset it
-    if (DAY_SEC[day_idx] > 0) hours += dt * (24.0f / DAY_SEC[day_idx]);   // the sky's day, set in Day speed
+    if (day_min > 0) hours += dt * (24.0f / (day_min * 60.0f));   // the sky's day, its length in minutes is set in Day length
     if (hours >= 24) hours -= 24;
     shoot_wait -= dt;
     if (quality > 0) shoot_t = 0;

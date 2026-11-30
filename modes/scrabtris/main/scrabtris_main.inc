@@ -38,6 +38,7 @@ static void rules_task(void *arg) {
             if (ev.down && ev.code == A11_KEY_BACKLIGHT) { apply_brightness(a11_keys_down(A11_HID_LEFT_CTRL) ? bright_idx - 1 : bright_idx + 1); continue; }
             if (ev.code == A11_HID_ESCAPE && a11_keys_down(A11_HID_LEFT_GUI)) continue;   // GUI and Esc held goes to the loader, handled elsewhere
             if (ev.code >= 0xF000) continue;
+            key_big = a11_keys_down(A11_HID_LEFT_SHIFT) || a11_keys_down(A11_HID_LEFT_CTRL);
             LOCK();
             game_key(ev.code, ev.down);
             UNLOCK();
@@ -320,6 +321,10 @@ int main(int argc, char **argv) {
       }
       printf("flips: %d shape turns tried, %d could not flip, %d wrong\n", total, missing, bad);
       game_reset(false); }
+    { int saved = day_min; day_min = 30; key_big = false;   // Day length moves by a minute, by ten with Shift, round the ends
+      opt_change(O_DAY, 1); int a = day_min; key_big = true; opt_change(O_DAY, 1); int b = day_min; opt_change(O_DAY, -1); opt_change(O_DAY, -1); int c2 = day_min;
+      day_min = 119; key_big = true; opt_change(O_DAY, 1); int w = day_min; day_min = 3; opt_change(O_DAY, -1); int w2 = day_min;
+      printf("day length: 30 +1 = %d, +10 = %d, then -20 = %d, 119 +10 wraps to %d, 3 -10 wraps to %d\n", a, b, c2, w, w2); key_big = false; day_min = saved; }
     { int ss = start_idx, su = speed_idx, lv = level, qq = quality;   // how much animation is left at each pace
       printf("animation share, level 1 / 8 / 15 / 25:");
       for (int st = 2; st <= 4; st += 2) { start_idx = st; speed_idx = 4; printf("  start %s, speed up Normal:", START_NAME[st]); for (int L = 1; L <= 25; L += (L == 1 ? 7 : L == 8 ? 7 : 10)) { level = L; printf(" %.2f", anim_scale()); } }
