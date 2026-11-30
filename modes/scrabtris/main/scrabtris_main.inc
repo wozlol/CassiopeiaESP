@@ -366,6 +366,10 @@ int main(int argc, char **argv) {
     }
     // every visitor once, in the middle of the screen at night over a lake, to see the pictures
     dbg_biome = 4; dbg_season = 3; gen_scene(4242); hours = 18.2f; scene_fade = 1; scene_state = 0; quality = 0;
+    aurora_on = 1; bake_bg(); hours = 23.0f; quality = 0; force_full = true; state = ST_PAUSE;
+    for (int i = 0; i < 30; i++) step_frame(false, false, argv[2], NULL);
+    save_ppm(argv[2], "aurora", host_panel);
+    hours = 18.2f; aurora_on = 0; bake_bg(); force_full = true;
     game_key(K_ESC, true); game_key(K_ESC, false); state = ST_PAUSE;
     for (int i = 0; i < NSPR; i++) {
         visitor_start(i); vis.dir = 1; vis.x = 240.0f - vis.w / 2; vis.y = SPRITES[i].flags & VF_WATER ? (float)(water_y + 10 - vis.h) : SPRITES[i].flags & VF_RIDGE ? (float)(ridge_top[nlayer - 1][240] - vis.h) : 90.0f;

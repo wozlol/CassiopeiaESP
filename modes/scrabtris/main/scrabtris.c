@@ -337,15 +337,18 @@ static int spell_idx = 1;                     // pieces that arrive already spel
 static int ghost_on = 1;                      // the landing hint
 static int tint_on = 0;                       // the dim glass behind the blocks
 static int dots_on = 0;                       // the grid of dots behind the blocks
+static int day_idx = 6;                       // how fast the sky goes through a day, an index into DAY_SEC
 static int colors_idx = 0;                    // piece colorway, 0 picks one at random for each game
 // Every setting in one list, shown on the title screen and in the Esc menu.
-enum { O_WIDTH, O_WORDS, O_START, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, O_TINT, O_DOTS, O_COLORS, NOPT };
+enum { O_WIDTH, O_WORDS, O_START, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, O_TINT, O_DOTS, O_COLORS, O_DAY, NOPT };
+static const float DAY_SEC[10] = {0, 28800, 14400, 7200, 3600, 2700, 1800, 900, 300, 150};   // seconds for a whole day, 0 stands still. 5 minutes is the second fastest, 30 minutes is the start
 #define NCW 12
 static const char *const NM_COLORS[NCW] = {"Random", "Classic", "Pastel", "Earth", "Primary", "Neon", "Jewel", "Ocean", "Sunset", "Candy", "Forest", "Slate"};
 static const char *const NM_WORDS[4] = {"Off", "3 letters+", "4 letters+", "5 letters+"};
 static const char *const NM_BOMBS[4] = {"None", "Rare", "Normal", "Often"};
 static const char *const NM_SPELL[3] = {"None", "Sometimes", "Often"};
 static const char *const NM_ONOFF[2] = {"Off", "On"};
+static const char *const NM_DAY[10] = {"Frozen", "8 hours", "4 hours", "2 hours", "1 hour", "45 min", "30 min", "15 min", "5 min", "2.5 min"};
 typedef struct { const char *label, *key; int *val; int lo, hi, def; const char *const *names; } OptDef;
 static const OptDef OPTS[NOPT] = {
     {"Width", "df_w", &bw_next, 4, 14, 4, NULL},
@@ -360,6 +363,7 @@ static const OptDef OPTS[NOPT] = {
     {"Board tint", "df_tn", &tint_on, 0, 1, 0, NM_ONOFF},
     {"Grid dots", "df_gd", &dots_on, 0, 1, 0, NM_ONOFF},
     {"Colors", "df_cw", &colors_idx, 0, NCW - 1, 0, NM_COLORS},
+    {"Day speed", "df_dz", &day_idx, 0, 9, 6, NM_DAY},
 };
 static int menu_sel, menu_from;
 static Cell board[BROWS][MAXW];
@@ -635,14 +639,16 @@ static void bake_bg(void) {
         put_idx(sx, sy, IDX_STAR + cls);
         if (stars[i].b > 200) { put_idx(sx + 1, sy, IDX_STAR + 16 + cls); put_idx(sx - 1, sy, IDX_STAR + 16 + cls); put_idx(sx, sy + 1, IDX_STAR + 16 + cls); put_idx(sx, sy - 1, IDX_STAR + 16 + cls); }
     }
-    if (aurora_on) {   // curtains of light, 15 levels, two shimmer phases side by side
+    if (aurora_on) {   // northern lights: a bright lower edge, then rays rising and fading upward. 15 levels, two shimmer phases side by side
         for (int x = 0; x < SW; x++) {
-            float cc = 70 + 28 * sinf(x * 0.011f + aur_ph * 0.13f) + 14 * sinf(x * 0.031f - aur_ph * 0.21f);
-            float kk = (0.55f + 0.45f * sinf(x * 0.27f + aur_ph * 0.5f + sinf(x * 0.05f) * 3)) * (0.6f + 0.4f * sinf(x * 0.017f + aur_ph * 0.07f + 2));
-            for (int y = (int)cc - 50; y < (int)cc + 50; y++) {
-                float dy = (y - cc) * (1.0f / 26.0f), d2 = dy * dy, k = 1.0f / (1.0f + d2 * d2);
-                if (dy < 0) k *= 0.6f + 0.4f * clampf(1 + dy / 2.2f, 0, 1);
-                int lvl = (int)(k * kk * 15.99f);
+            float edge = 92 + 22 * sinf(x * 0.009f + aur_ph * 0.13f) + 10 * sinf(x * 0.027f - aur_ph * 0.21f);   // the lower edge of the curtain
+            float ray = 0.45f + 0.55f * (0.5f + 0.5f * sinf(x * 0.31f + aur_ph * 0.5f + sinf(x * 0.05f) * 3));       // each ray its own strength
+            float swell = 0.55f + 0.45f * sinf(x * 0.014f + aur_ph * 0.07f + 2);                                       // brighter in some stretches
+            float height = 20 + 38 * ray;                                                                               // taller rays fade out higher up
+            for (int y = (int)(edge - 70); y < (int)edge + 10; y++) {
+                float up = edge - y;
+                float k = up >= 0 ? expf(-up / height) : expf(up / 3.5f);   // sharp below the edge, soft above it
+                int lvl = (int)(k * ray * swell * 15.99f);
                 if (lvl > 0) put_idx(x, y, IDX_AUR + lvl * 2 + ((x >> 3) & 1));
             }
         }
@@ -693,7 +699,7 @@ static void gen_scene(uint32_t seed) {
     if (dbg_season >= 0) season = dbg_season;
     const Biome *B = &BIOMES[biome];
     nlayer = B->nl;
-    aurora_on = sirange(0, 99) < (biome == 6 || (season == 3 && biome != 2) ? 42 : 20);
+    aurora_on = sirange(0, 99) < (biome == 6 || (season == 3 && biome != 2) ? 16 : 5);   // northern lights are rare, more in the cold lands
     int cover = sirange(0, 99);   // how cloudy this land is: clear, sparse, some, or a lot
     float dens_mul;
     if (cover < 14) { ncloud = 0; dens_mul = 1; }
@@ -963,12 +969,12 @@ static void pal_compute(float t) {
         pal_set(IDX_STAR + 16 + cls, sc[0] + v / 3, sc[1] + v / 3, sc[2] + v / 3);
     }
     if (aurora_on) {
-        float as[3], vis = clampf((star_vis - 0.55f) * 2.2f, 0, 1);
-        sky_rgb(70, as);
+        float as[3], vis = smooth01((star_vis - 0.85f) / 0.15f);   // only in the deep of the night
+        sky_rgb(80, as);
         for (int l = 1; l <= 15; l++) for (int ph = 0; ph < 2; ph++) {   // the shimmer is the palette cycling a little differently for each phase
-            float v = l / 15.0f * 62.0f * vis * (0.75f + 0.25f * sinf(t * 0.6f + ph * 3.1f + l * 0.3f));
-            float h = aur_hue;
-            pal_set(IDX_AUR + l * 2 + ph, as[0] + v * (0.25f + 0.7f * (h > 0.55f ? 1 : 0.2f)), as[1] + v, as[2] + v * (0.5f + 0.5f * h));
+            float g = l / 15.0f, sh = vis * (0.78f + 0.22f * sinf(t * 0.6f + ph * 3.1f + l * 0.3f));
+            float tg = smooth01(g / 0.4f), amp = powf(g, 0.75f) * 0.95f * sh;   // green once it is bright enough, only the faint upper fringe is violet
+            pal_set(IDX_AUR + l * 2 + ph, as[0] + amp * lerpf(135, 60, tg), as[1] + amp * lerpf(45, 255, tg), as[2] + amp * lerpf(175, 130, tg));
         }
     }
 }
@@ -1097,7 +1103,7 @@ static void sim_effects(float dt) {
         if (wx_kind != 2) w->x += sinf(w->age * 1.3f + w->ph) * 14 * dt;
     }
     // the sky, slowly: a full day takes five minutes, and a new land does not reset it
-    hours += dt * (24.0f / 300.0f);
+    if (DAY_SEC[day_idx] > 0) hours += dt * (24.0f / DAY_SEC[day_idx]);   // the sky's day, set in Day speed
     if (hours >= 24) hours -= 24;
     shoot_wait -= dt;
     if (quality > 0) shoot_t = 0;
