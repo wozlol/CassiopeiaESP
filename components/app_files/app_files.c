@@ -71,6 +71,8 @@ static int nc_sel;     // the choice on the no card screen
 static bool ejected;   // the card was let go on purpose, the screen says it can be taken out
 static void (*sound_handler)(const char *path);
 void files_set_sound_handler(void (*h)(const char *path)) { sound_handler = h; }
+static bool has_reader(void) { return sound_handler != NULL; }   // only the Library has the reader, and it is also the program that sets the sound handler
+static bool enter_edits(void) { return !has_reader() || settings_get("fm_enter_edit", 0) != 0; }
 static QueueHandle_t kq;          // the key queue of this run of the file manager
 // Presses of the same arrow that are already waiting are taken now, one picture each, so pictures in between are never decoded.
 static int queued_flips(uint16_t code) {
@@ -231,6 +233,7 @@ static void write_copy_script(void) {   // for a Mac: a double click copies this
     if (f) { fwrite(MAC_SCRIPT, 1, sizeof MAC_SCRIPT - 1, f); fclose(f); }
 }
 static popup_t pop;   // the menu of the file list
+static char enter_label[40];
 static void size_text(size_t b, bool complete, char *out, size_t cap) {
     if (b >= 1024 * 1024) snprintf(out, cap, "%.1f MB%s", b / 1048576.0, complete ? "" : "+");
     else snprintf(out, cap, "%u KB%s", (unsigned)((b + 1023) / 1024), complete ? "" : "+");
@@ -259,6 +262,7 @@ static void popup_open_list(void) {   // every key of the list that the line at 
     pop.items[n++] = (popup_item_t){"n", "New folder", 'n'};
     pop.items[n++] = (popup_item_t){"t", "New text file", 't'};
     if (nents && !ents[bsel].dir) pop.items[n++] = (popup_item_t){"i", "Edit text", 'i'};
+    if (has_reader()) { snprintf(enter_label, sizeof enter_label, "Enter on text: %s", settings_get("fm_enter_edit", 0) ? "editor" : "reader"); pop.items[n++] = (popup_item_t){"o", enter_label, 'o'}; }
     pop.items[n++] = (popup_item_t){"c", "Camera folder", 'c'};
     pop.items[n++] = (popup_item_t){"e", "Eject card", 'e'};
     {   // the picture cache: how big it is, and a way to take it away
@@ -778,6 +782,11 @@ static void key_list(uint16_t code) {
         display_set_font(font_idx, &cols, &rows);
         scr_alloc();
     }
+    else if (code == HID_ENTER && nents && is_doc(ents[bsel].name) && enter_edits()) {   // Mode 1 has no reader, and the Library can be set to the editor
+        char p[400];
+        snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[bsel].name);
+        edit_launch(p);
+    }
     else if (code == HID_ENTER && nents && is_doc(ents[bsel].name)) {
         snprintf(pending_doc, sizeof pending_doc, "%.255s/%.100s", cwd, ents[bsel].name);
         quit_app = APP_BACK;   // the reader shows it and comes back here when it is closed
@@ -813,6 +822,11 @@ static void key_list(uint16_t code) {
         else msg_show("Could not move %s.", base);
     }
     else if (c == 'n') { nd_buf[0] = 0; state = ST_NEWDIR; }
+    else if (c == 'o' && has_reader()) {   // what Enter does on a text file
+        bool now = settings_get("fm_enter_edit", 0) == 0;
+        settings_set("fm_enter_edit", now);
+        msg_show(now ? "Enter now opens text files in the editor." : "Enter now opens text files in the reader.", NULL);
+    }
     else if (c == 't') { nd_buf[0] = 0; state = ST_NEWFILE; }
     else if (c == 'i' && nents && !ents[bsel].dir) {
         char p[400];
