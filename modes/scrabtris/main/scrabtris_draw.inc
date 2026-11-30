@@ -204,10 +204,11 @@ static void draw_moon(void) {
             int dx = x - moon_x, d2 = dx * dx + dy * dy;
             if (d2 > H * H || !sky_at(x, y)) continue;
             if (abs(dx) <= R && abs(dy) <= R && d2 <= R * R) {
-                // the moon is in front of the stars: wipe whatever the picture holds here back to plain sky, then lay the moon on it
-                PIX(x, y) = pal_c[IDX_SKY + (y < 252 ? y : 251) / 4][((y & 3) << 2) | (x & 3)];
-                int a = moon_spr[(dy + R) * N + (dx + R)];
-                if (a) { int al = (int)(a * moon_a) >> 3; PIX(x, y) = blend565(add565(PIX(x, y), 18, 20, 24), rgb(244, 238, 216), al > 32 ? 32 : al); }
+                // The moon is solid and in front: it is drawn over plain sky, not over what the picture holds here, so nothing behind it can show,
+                // not even through its dark side.
+                uint16_t sky = pal_c[IDX_SKY + (y < 252 ? y : 251) / 4][((y & 3) << 2) | (x & 3)];
+                int al = (int)(moon_spr[(dy + R) * N + (dx + R)] * moon_a) >> 3;
+                PIX(x, y) = blend565(add565(sky, 18, 20, 24), rgb(244, 238, 216), al > 32 ? 32 : al);
             } else {
                 float d = sqrtf((float)d2), q = (d - R) / (float)(H - R);
                 int v = (int)(34 * moon_a * (1 - q) * (1 - q));
