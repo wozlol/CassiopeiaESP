@@ -1,0 +1,50 @@
+# Add files to Vault from your computer
+
+Put the SD card in your Mac and double-click **Vault Import.command** on your Desktop
+(or the launcher in this tools folder).
+
+1. Select the SD card itself, such as `/Volumes/CASSIOPEIA`.
+2. Select the folder you want to add.
+3. Enter your existing Vault password in the Terminal window. It stays hidden as you type.
+4. Wait for `Done`, then eject the SD card in Finder and put it back in the handheld.
+5. Unlock Vault normally. The files are ready; no device import or encryption pass is needed.
+
+A folder named `Pictures` appears as `Pictures` inside Vault, with its subfolders.
+The tool merges into your existing Vault. Matching names are skipped, and source files
+stay untouched. Hidden files and folders (including Mac metadata) are skipped.
+It requires an existing Vault created on the handheld and never resets its password.
+No firmware update is needed.
+
+The computer uses the same Monocypher code as the handheld. It encrypts each file onto
+the SD card, then commits the encrypted file list after all files finish. A failed
+import before that commit leaves the existing file list and its files intact.
+The password is read interactively, never passed in command arguments or saved.
+Python 3 and a C compiler are required; the small crypto library builds automatically
+on the first run and is cached on the computer. Both are available on this Mac.
+
+For a single file, a different destination, or deliberate replacement, use Terminal:
+
+```sh
+python3 tools/vault_import.py --card /Volumes/CASSIOPEIA ~/Pictures/Trip
+python3 tools/vault_import.py --card /Volumes/CASSIOPEIA --into Documents ~/Desktop/notes.txt
+python3 tools/vault_import.py --card /Volumes/CASSIOPEIA --replace ~/Pictures/Trip
+```
+
+`--replace` replaces only matching names, removes their old picture cache entries,
+and keeps unrelated Vault files. Without it, existing files are skipped.
+Vault supports 6000 files, paths shorter than 120 UTF-8 bytes, and individual names
+shorter than 64 UTF-8 bytes in the file manager. The importer checks these limits.
+Files larger than the handheld's approximately 2 GB file offset limit are refused.
+
+If an import is forcibly stopped or the computer loses power, some new encrypted files
+may remain unused. The lock folder `.system/.desktop-import.lock` may also remain;
+remove that empty folder only after confirming no importer is running, then retry.
+Keep the card inserted until the import finishes and always eject it before removal.
+
+Tests run desktop imports through the actual firmware Vault reader, including random
+access across encryption blocks, files larger than an import chunk, empty files,
+Unicode paths, replacement, wrong passwords, damaged indexes, and failed imports:
+
+```sh
+python3 -m unittest discover -s tools -p test_vault_import.py -v
+```
