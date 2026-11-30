@@ -5,7 +5,7 @@ static void game_over(void);
 static void start_clear(bool bomb);
 
 static float fall_interval(void) {
-    float iv = 1.15f * powf(SPEED_STEP[speed_idx], (float)(level - 1));
+    float iv = START_SEC[start_idx] * powf(SPEED_STEP[speed_idx], (float)(level - 1));
     return iv < 0.3f ? 0.3f : iv;
 }
 static void layout(void) {
@@ -99,6 +99,7 @@ static void spawn_next(void) {
 }
 // Starts a game from nothing. A new game after the first one also gets a new land, with the quick dark and the light coming back.
 static void game_reset(bool new_land) {
+    rng ^= entropy(); if (!rng) rng = 1;   // a different first level every time
     bw = bw_next;
     layout();
     memset(board, 0, sizeof board);

@@ -17,6 +17,7 @@
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -69,6 +70,13 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 #define K_LEFT 80
 #define K_DOWN 81
 #define K_UP 82
+
+// Real randomness for each start, so the first level is never the same twice. The test on a computer keeps its own fixed seeds.
+#ifndef HOST
+static uint32_t entropy(void) { return esp_random() ^ (uint32_t)esp_timer_get_time(); }
+#else
+static uint32_t entropy(void) { return 0; }
+#endif
 
 // ---------- small helpers
 static uint32_t rng = 2463534242u;
@@ -312,15 +320,18 @@ static int bw = 4;                        // board width in cells, 4 to 14
 static int bw_next = 4;                   // chosen in the menu, used by the next game
 static int word_idx = 2;                  // 0 off, then 3, 4 and 5 letters or more
 static const int WORD_MIN[4] = {0, 3, 4, 5};
-static int speed_idx = 3;                 // how much the fall speeds up each level, 0 not at all up to 4 normal
-static const float SPEED_STEP[6] = {1.0f, 0.996f, 0.992f, 0.985f, 0.97f, 0.94f};   // how much shorter each level makes the wait for a row to fall, nothing is faster than Normal
-static const char *SPEED_NAME[6] = {"Off", "Glacial", "Very slow", "Slow", "Gentle", "Normal"};
+static int speed_idx = 2;                 // how much the fall speeds up each level, 0 not at all up to 4 normal
+static int start_idx = 2;                 // how slowly the first level falls, 0 slowest up to 4 normal
+static const float START_SEC[5] = {5.0f, 3.5f, 2.5f, 1.8f, 1.3f};   // seconds a block waits before it drops a row on the first level, nothing starts faster than Normal
+static const char *START_NAME[5] = {"Crawl", "Very slow", "Slow", "Gentle", "Normal"};
+static const float SPEED_STEP[5] = {1.0f, 0.997f, 0.99f, 0.98f, 0.96f};   // how much shorter that wait gets each level, Off keeps it the same
+static const char *SPEED_NAME[5] = {"Off", "Barely", "Slow", "Gentle", "Normal"};
 static int min_blocks = 1, max_blocks = 6;   // the smallest and the biggest piece that falls, in blocks
 static int bomb_idx = 2;                      // 0 none, 1 rare, 2 normal, 3 often
 static int spell_idx = 1;                     // pieces that arrive already spelling a word: 0 none, 1 sometimes, 2 often
 static int ghost_on = 1;                      // the landing hint
 // Every setting in one list, shown on the title screen and in the Esc menu.
-enum { O_WIDTH, O_WORDS, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, NOPT };
+enum { O_WIDTH, O_WORDS, O_START, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, NOPT };
 static const char *const NM_WORDS[4] = {"Off", "3 letters+", "4 letters+", "5 letters+"};
 static const char *const NM_BOMBS[4] = {"None", "Rare", "Normal", "Often"};
 static const char *const NM_SPELL[3] = {"None", "Sometimes", "Often"};
@@ -329,7 +340,8 @@ typedef struct { const char *label, *key; int *val; int lo, hi, def; const char 
 static const OptDef OPTS[NOPT] = {
     {"Width", "df_w", &bw_next, 4, 14, 4, NULL},
     {"Words", "df_wl", &word_idx, 0, 3, 2, NM_WORDS},
-    {"Speed up", "df_sr", &speed_idx, 0, 5, 3, SPEED_NAME},
+    {"Start speed", "df_st", &start_idx, 0, 4, 2, START_NAME},
+    {"Speed up", "df_su", &speed_idx, 0, 4, 2, SPEED_NAME},
     {"Min blocks", "df_mn", &min_blocks, 1, 6, 1, NULL},
     {"Max blocks", "df_mx", &max_blocks, 1, 6, 6, NULL},
     {"Bombs", "df_bo", &bomb_idx, 0, 3, 2, NM_BOMBS},
@@ -952,6 +964,7 @@ static void sim_effects(float dt) {
 // Makes the new land in the dark. It takes a while, so it is done outside the lock and the rules never wait for it.
 static void scene_regen_step(void) {
     if (scene_state != 3) return;
+    srng ^= entropy(); if (!srng) srng = 1;
     gen_scene(srnd32());
     flies_reset();
     LOCK();

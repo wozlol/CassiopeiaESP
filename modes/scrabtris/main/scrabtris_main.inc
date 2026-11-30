@@ -76,7 +76,8 @@ void app_main(void) {
     glow_init();
     blocks_init();
     dict_init(words_start);
-    rng ^= (uint32_t)esp_timer_get_time();
+    rng ^= entropy(); if (!rng) rng = 1;
+    srng ^= entropy() * 2654435761u; if (!srng) srng = 1;
     opts_load();
     bw = bw_next;
     hiscore = settings_get("df_hi", 0);
@@ -246,6 +247,18 @@ int main(int argc, char **argv) {
       printf("new game from the menu: %s (state %d, width %d wanted %d, score %ld, board empty %d, new land %d)\n", state == ST_PLAY && bw == want && score == 0 && empty && scene_state == 1 ? "ok" : "BAD", state, bw, want, (long)score, empty, scene_state == 1);
       for (int i = 0; i < 400; i++) step_frame(false, true, argv[2], NULL);
       printf("after the dark: scene state %d, fade %.2f, land %s\n", scene_state, scene_fade, scene_name); }
+    { // seconds a block waits per row, at level 1, 10 and 20, for each Start speed with a few Speed up steps; and the Esc menu must pause and take the change at once
+      int ss = start_idx, su = speed_idx, lv = level;
+      for (int st = 0; st < 5; st++) { start_idx = st; printf("start %-9s:", START_NAME[st]); for (int sp = 0; sp < 5; sp += 2) { speed_idx = sp; printf("  up %-6s", SPEED_NAME[sp]); for (int L = 1; L <= 20; L += (L == 1 ? 9 : 10)) { level = L; printf(" %.2f", fall_interval()); } } printf("\n"); }
+      start_idx = 2; speed_idx = 2; level = 1; game_reset(false);
+      game_key(K_ESC, true); game_key(K_ESC, false);
+      int py0 = cur.py; float ft0 = fall_t; float before = fall_interval();
+      for (int i = 0; i < 300; i++) game_update(0.01f);   // three seconds in the menu: nothing may fall
+      int sel_start = 3;   // Resume, Width, Words, Start speed
+      menu_sel = sel_start; game_key(K_LEFT, true); game_key(K_LEFT, false);
+      printf("esc menu pause: piece row %d to %d, fall timer %.2f to %.2f, wait %.2f s changed to %.2f s after Start speed one step slower: %s\n", py0, cur.py, ft0, fall_t, before, fall_interval(), py0 == cur.py && fall_interval() > before ? "ok" : "BAD");
+      game_key(K_ESC, true); game_key(K_ESC, false);
+      start_idx = ss; speed_idx = su; level = lv; game_reset(false); }
     { int saved_min = min_blocks, saved_max = max_blocks, bad = 0, bombs = 0, spelled = 0, total_p = 4000;   // Min and Max blocks, bombs and spelled pieces
       min_blocks = 3; max_blocks = 4;
       for (int i = 0; i < total_p; i++) { Piece p; make_piece(&p); if (p.bomb) { bombs++; continue; } int sz = shapes[p.shape].n; if (sz < 3 || sz > 4) bad++; }
