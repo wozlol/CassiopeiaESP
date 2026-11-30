@@ -17,8 +17,8 @@ static void game_over(void);
 static void start_clear(bool bomb);
 
 static float fall_interval(void) {
-    float iv = START_SEC[start_idx] * powf(SPEED_STEP[speed_idx], (float)(level - 1));
-    return iv < 0.3f ? 0.3f : iv;
+    float iv = start_seconds(start_idx) * powf(speed_factor(speed_idx), (float)(level - 1));
+    return iv < 0.2f ? 0.2f : iv;
 }
 // How much the extra animations (the glide, the flip wiggle, the shake of a row going) may show. Playing comes first: they fade out as the game gets faster
 // and are gone when a row takes a third of a second to fall, and they give way earlier when the picture is already under load.

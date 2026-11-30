@@ -260,8 +260,8 @@ int main(int argc, char **argv) {
       printf("after the dark: scene state %d, fade %.2f, land %s\n", scene_state, scene_fade, scene_name); }
     { // seconds a block waits per row, at level 1, 10 and 20, for each Start speed with a few Speed up steps; and the Esc menu must pause and take the change at once
       int ss = start_idx, su = speed_idx, lv = level;
-      for (int st = 0; st < 5; st++) { start_idx = st; printf("start %-9s:", START_NAME[st]); for (int sp = 0; sp < 5; sp += 2) { speed_idx = sp; printf("  up %-6s", SPEED_NAME[sp]); for (int L = 1; L <= 20; L += (L == 1 ? 9 : 10)) { level = L; printf(" %.2f", fall_interval()); } } printf("\n"); }
-      start_idx = 2; speed_idx = 2; level = 1; game_reset(false);
+      for (int st = 1; st <= 20; st += (st == 1 ? 6 : 6)) { start_idx = st; printf("start %2d:", st); for (int sp = 0; sp <= 20; sp += 10) { speed_idx = sp; printf("  up %2d", sp); for (int L = 1; L <= 20; L += (L == 1 ? 9 : 10)) { level = L; printf(" %.2f", fall_interval()); } } printf("\n"); }
+      start_idx = 7; speed_idx = 5; level = 1; game_reset(false);
       game_key(K_ESC, true); game_key(K_ESC, false);
       int py0 = cur.py; float ft0 = fall_t; float before = fall_interval();
       for (int i = 0; i < 300; i++) game_update(0.01f);   // three seconds in the menu: nothing may fall
@@ -376,7 +376,7 @@ int main(int argc, char **argv) {
       word_idx = ws; game_reset(false); }
     { int ss = start_idx, su = speed_idx, lv = level, qq = quality;   // how much animation is left at each pace
       printf("animation share, level 1 / 8 / 15 / 25:");
-      for (int st = 2; st <= 4; st += 2) { start_idx = st; speed_idx = 4; printf("  start %s, speed up Normal:", START_NAME[st]); for (int L = 1; L <= 25; L += (L == 1 ? 7 : L == 8 ? 7 : 10)) { level = L; printf(" %.2f", anim_scale()); } }
+      for (int st = 7; st <= 14; st += 7) { start_idx = st; speed_idx = 20; printf("  start %d, speed up 20:", st); for (int L = 1; L <= 25; L += (L == 1 ? 7 : L == 8 ? 7 : 10)) { level = L; printf(" %.2f", anim_scale()); } }
       printf("\n");
       level = 1; quality = 1; printf("under load (quality 1) at level 1: %.2f, quality 2: ", anim_scale()); quality = 2; printf("%.2f\n", anim_scale());
       start_idx = ss; speed_idx = su; level = lv; quality = qq; }

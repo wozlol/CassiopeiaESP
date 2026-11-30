@@ -688,7 +688,8 @@ static void list_row(int cx, int y, int i, int sel, bool game_menu) {
     const OptDef *o = &OPTS[opt];
     char v[24];
     int val = S.optv[opt];
-    if (opt == O_DAY) { if (val == 0) snprintf(v, sizeof v, "Frozen"); else snprintf(v, sizeof v, "%d min", val); }
+    if (opt == O_START) snprintf(v, sizeof v, "%d  %.1fs", val, start_seconds(val));   // the number, and what it means: seconds a block waits before it drops a row
+    else if (opt == O_DAY) { if (val == 0) snprintf(v, sizeof v, "Frozen"); else snprintf(v, sizeof v, "%d min", val); }
     else if (o->names) snprintf(v, sizeof v, "%s", o->names[val - o->lo]); else snprintf(v, sizeof v, "%d", val);
     draw_text_center_sh(F_M, cx + 62, y, v, col, 32);
     if (opt == O_WIDTH && game_menu && S.bw_next != bw) draw_text_sh(F_S, cx - 118, y + 14, "next game", rgb(160, 172, 200), 22);

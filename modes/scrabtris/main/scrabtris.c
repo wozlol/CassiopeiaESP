@@ -326,12 +326,12 @@ static int bw = 4;                        // board width in cells, 4 to 14
 static int bw_next = 4;                   // chosen in the menu, used by the next game
 static int word_idx = 2;                  // 0 off, then 3, 4 and 5 letters or more
 static const int WORD_MIN[4] = {0, 3, 4, 5};
-static int speed_idx = 2;                 // how much the fall speeds up each level, 0 not at all up to 4 normal
-static int start_idx = 2;                 // how slowly the first level falls, 0 slowest up to 4 normal
-static const float START_SEC[5] = {5.0f, 3.5f, 2.5f, 1.8f, 1.3f};   // seconds a block waits before it drops a row on the first level, nothing starts faster than Normal
-static const char *START_NAME[5] = {"Crawl", "Very slow", "Slow", "Gentle", "Normal"};
-static const float SPEED_STEP[5] = {1.0f, 0.997f, 0.99f, 0.98f, 0.96f};   // how much shorter that wait gets each level, Off keeps it the same
-static const char *SPEED_NAME[5] = {"Off", "Barely", "Slow", "Gentle", "Normal"};
+static int speed_idx = 5;                 // how much the fall speeds up each level, 0 not at all up to 20
+static int start_idx = 7;                 // how fast the first level falls, 1 slowest up to 20 fast
+// Start speed is a number from 1 to 20 and the wait before a block drops a row goes from 6 seconds down to 0.35, one step is about 14% faster.
+static float start_seconds(int n) { return 6.0f * powf(0.35f / 6.0f, (n - 1) / 19.0f); }
+// Speed up is a number from 0 to 20 and each level cuts the wait by that many fifths of a percent, 20 is 4% a level, which is as fast as it has ever been.
+static float speed_factor(int n) { return 1.0f - 0.002f * n; }
 static int min_blocks = 1, max_blocks = 6;   // the smallest and the biggest piece that falls, in blocks
 static int bomb_idx = 2;                      // 0 none, 1 rare, 2 normal, 3 often
 static int spell_idx = 1;                     // pieces that arrive already spelling a word: 0 none, 1 sometimes, 2 often
@@ -353,8 +353,8 @@ typedef struct { const char *label, *key; int *val; int lo, hi, def; const char 
 static const OptDef OPTS[NOPT] = {
     {"Width", "df_w", &bw_next, 4, 14, 4, NULL},
     {"Words", "df_wl", &word_idx, 0, 3, 2, NM_WORDS},
-    {"Start speed", "df_st", &start_idx, 0, 4, 2, START_NAME},
-    {"Speed up", "df_su", &speed_idx, 0, 4, 2, SPEED_NAME},
+    {"Start speed", "df_s2", &start_idx, 1, 20, 7, NULL},
+    {"Speed up", "df_a2", &speed_idx, 0, 20, 5, NULL},
     {"Min blocks", "df_mn", &min_blocks, 1, 6, 1, NULL},
     {"Max blocks", "df_mx", &max_blocks, 1, 6, 6, NULL},
     {"Bombs", "df_bo", &bomb_idx, 0, 3, 2, NM_BOMBS},
