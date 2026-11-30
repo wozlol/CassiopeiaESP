@@ -735,6 +735,7 @@ static void draw_all(float t) {
     draw_flies();
     draw_weather();
     draw_shoot();
+    if (state == ST_PAUSE) { draw_effects_band(); return; }   // pause is an open window: only the scenery and its magic, no board, no panels, no words
     if (state != ST_TITLE) draw_board_band(t);
     draw_effects_band();
     if (state == ST_TITLE) draw_title_band(t); else draw_hud_band();
@@ -927,6 +928,7 @@ static void render_frame(float t_anim) {
         if (sky_changed && moon_a > 0.01f) add_span(moon_x - RMM, moon_y - RMM, moon_x + RMM + 1, moon_y + RMM + 1);
     }
     if (state == ST_TITLE) { mark_rect(SW / 2 - 160, 14, SW / 2 + 160, 258); last_panels[0] = -1; }
+    else if (state == ST_PAUSE) { /* nothing of the game is drawn */ }
     else {
         board_rects();
         if (state == ST_OVER) mark_rect(SW / 2 - 120, SH / 2 + 52, SW / 2 + 120, SH / 2 + 76);

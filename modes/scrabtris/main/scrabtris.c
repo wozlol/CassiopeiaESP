@@ -63,6 +63,7 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 // HID usages used by the game
 #define K_SLASH 56
 #define K_CAPS 57
+#define K_BACKSPACE 42
 #define K_X 27
 #define K_Z 29
 #define K_P 19
@@ -375,6 +376,7 @@ static int bx0, by0, bx1, by1;           // board rectangle in pixels
 static int move_dir;                      // -1 left, 1 right, 0 none, the key that was pressed last
 static bool held_left, held_right, held_down, soft_block;
 static float das_t;
+static bool flip_pending;                 // a flip pressed between pieces, done as the next one appears
 static int irs_pending;                   // a turn pressed between pieces, done as the next one appears
 static float slide_x, rot_flash;          // for showing a move: the piece slides in, a turn flashes
 static float fx_l, fx_r, fx_d;            // key lights on the frame, 1 is just pressed

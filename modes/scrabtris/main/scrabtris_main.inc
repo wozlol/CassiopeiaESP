@@ -265,14 +265,14 @@ int main(int argc, char **argv) {
       printf("esc menu pause: piece row %d to %d, fall timer %.2f to %.2f, wait %.2f s changed to %.2f s after Start speed one step slower: %s\n", py0, cur.py, ft0, fall_t, before, fall_interval(), py0 == cur.py && fall_interval() > before ? "ok" : "BAD");
       game_key(K_ESC, true); game_key(K_ESC, false);
       start_idx = ss; speed_idx = su; level = lv; game_reset(false); }
-    { // Enter banks the piece, a second Enter on the same piece does nothing, after it lands Enter swaps
+    { // Backspace banks the piece, a second Enter on the same piece does nothing, after it lands Enter swaps
       game_reset(false); int s0 = cur.shape; Piece nx = nextq[0];
-      game_key(K_ENTER, true); game_key(K_ENTER, false);
+      game_key(K_BACKSPACE, true); game_key(K_BACKSPACE, false);
       bool a = bank_has && bank.shape == s0 && cur.shape == nx.shape;
-      Piece c1 = cur; game_key(K_ENTER, true); game_key(K_ENTER, false);
+      Piece c1 = cur; game_key(K_BACKSPACE, true); game_key(K_BACKSPACE, false);
       bool b = cur.shape == c1.shape && bank.shape == s0;
       cur.py = BROWS - 1; while (cur.py > 0 && !fits(&cur, cur.rot, cur.px, cur.py)) cur.py--; lock_t = 10; for (int i = 0; i < 80; i++) game_update(0.01f);
-      int s2 = cur.shape; Piece cc = cur; game_key(K_ENTER, true); game_key(K_ENTER, false);
+      int s2 = cur.shape; Piece cc = cur; game_key(K_BACKSPACE, true); game_key(K_BACKSPACE, false);
       bool c = cur.shape == s0 && bank.shape == cc.shape && s2 == cc.shape;
       printf("bank: put aside %s, second press ignored %s, swap after landing %s\n", a ? "ok" : "BAD", b ? "ok" : "BAD", c ? "ok" : "BAD");
       cw_active = 2; for (int i = 0; i < 40; i++) step_frame(false, true, argv[2], i == 39 ? "bankshot" : NULL);
@@ -287,6 +287,35 @@ int main(int argc, char **argv) {
         hist[got]++;
       }
       printf("next packing, cell size 12/11/10/9/8/7/none: %d %d %d %d %d %d %d\n", hist[12], hist[11], hist[10], hist[9], hist[8], hist[7], hist[0]); }
+    { // flips: every shape in every turn has a mirror, flipping twice gives the same cells, every letter stays on its block
+      int missing = 0, bad = 0, total = 0;
+      for (int t = 0; t < nshapes; t++) for (int r = 0; r < 4; r++) {
+        game_reset(false);
+        memset(board, 0, sizeof board);
+        cur.shape = (uint8_t)t; cur.rot = (uint8_t)r; cur.bomb = false;
+        for (int i = 0; i < 6; i++) cur.letters[i] = (uint8_t)('A' + i);
+        cur.px = (int8_t)((bw - shapes[t].w[r]) / 2); cur.py = 3;
+        if (shapes[t].w[r] > bw) continue;
+        total++;
+        Piece before = cur;
+        if (!piece_flip()) { missing++; continue; }
+        Piece mid = cur;
+        // each letter must sit at the mirrored place of where it was
+        for (int i = 0; i < shapes[t].n; i++) {
+          int ox = before.px + shapes[t].c[r][i].x, oy = before.py + shapes[t].c[r][i].y, w0 = shapes[t].w[r];
+          int mx = before.px + (w0 - 1 - shapes[t].c[r][i].x), found = 0;
+          for (int j = 0; j < shapes[mid.shape].n; j++) if (mid.px + shapes[mid.shape].c[mid.rot][j].x == mx && mid.py + shapes[mid.shape].c[mid.rot][j].y == oy && mid.letters[j] == before.letters[i]) found = 1;
+          (void)ox;
+          if (!found) bad++;
+        }
+        piece_flip();
+        uint64_t a = 0, b = 0;
+        for (int i = 0; i < shapes[t].n; i++) a |= 1ull << ((before.py + shapes[t].c[r][i].y) * 16 + before.px + shapes[t].c[r][i].x);
+        for (int i = 0; i < shapes[cur.shape].n; i++) b |= 1ull << ((cur.py + shapes[cur.shape].c[cur.rot][i].y) * 16 + cur.px + shapes[cur.shape].c[cur.rot][i].x);
+        if (a != b) bad++;
+      }
+      printf("flips: %d shape turns tried, %d could not flip, %d wrong\n", total, missing, bad);
+      game_reset(false); }
     { int saved_min = min_blocks, saved_max = max_blocks, bad = 0, bombs = 0, spelled = 0, total_p = 4000;   // Min and Max blocks, bombs and spelled pieces
       min_blocks = 3; max_blocks = 4;
       for (int i = 0; i < total_p; i++) { Piece p; make_piece(&p); if (p.bomb) { bombs++; continue; } int sz = shapes[p.shape].n; if (sz < 3 || sz > 4) bad++; }

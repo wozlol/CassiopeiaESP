@@ -89,13 +89,46 @@ static bool try_rotate(int dir) {
     const Shape *s = &shapes[cur.shape];
     int nr = (cur.rot + (dir > 0 ? 1 : 3)) & 3;
     int nx = cur.px + ((int)s->w[cur.rot] - (int)s->w[nr]) / 2, ny = cur.py + ((int)s->h[cur.rot] - (int)s->h[nr]) / 2;
-    static const int8_t KX[] = {0, -1, 1, -2, 2}, KY[] = {0, -1};
-    for (int ky = 0; ky < 2; ky++) for (int kx = 0; kx < 5; kx++) {
+    static const int8_t KX[] = {0, -1, 1, -2, 2}, KY[] = {0, 1, -1};   // a piece that does not fit is nudged down under things before it is ever lifted over them
+    for (int ky = 0; ky < 3; ky++) for (int kx = 0; kx < 5; kx++) {
         if (fits(&cur, nr, nx + KX[kx], ny + KY[ky])) {
             cur.rot = (uint8_t)nr; cur.px = (int8_t)(nx + KX[kx]); cur.py = (int8_t)(ny + KY[ky]);
             rot_flash = 1.0f;
             touch_lock();
             return true;
+        }
+    }
+    return false;
+}
+
+// Mirrors the piece left to right, in whatever way it is turned now. Turning it a quarter and mirroring it again gives every other flip, so all of them can be reached.
+// A mirror image of a shape is another shape in the list, found by matching the cells, and every letter travels with its block.
+static bool piece_flip(void) {
+    if (cur.bomb) return false;
+    const Shape *s = &shapes[cur.shape];
+    int n = s->n, w = s->w[cur.rot], h = s->h[cur.rot], mx[6], my[6];
+    uint64_t want = 0;
+    for (int i = 0; i < n; i++) { mx[i] = w - 1 - s->c[cur.rot][i].x; my[i] = s->c[cur.rot][i].y; want |= 1ull << (my[i] * 6 + mx[i]); }
+    for (int ti = 0; ti < nby[n]; ti++) {
+        int t = by_size[n][ti];
+        const Shape *u = &shapes[t];
+        for (int r = 0; r < 4; r++) {
+            if (u->w[r] != w || u->h[r] != h) continue;
+            uint64_t got = 0;
+            for (int j = 0; j < n; j++) got |= 1ull << (u->c[r][j].y * 6 + u->c[r][j].x);
+            if (got != want) continue;
+            Piece q = cur;
+            q.shape = (uint8_t)t; q.rot = (uint8_t)r;
+            for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) if (mx[i] == u->c[r][j].x && my[i] == u->c[r][j].y) q.letters[j] = cur.letters[i];
+            static const int8_t KX[] = {0, -1, 1};
+            for (int k = 0; k < 3; k++) {
+                if (!fits(&q, r, cur.px + KX[k], cur.py)) continue;
+                cur = q; cur.px = (int8_t)(cur.px + KX[k]);
+                rot_flash = 1.0f;
+                touch_lock();
+                return true;
+            }
+            return false;
         }
     }
     return false;
@@ -110,6 +143,7 @@ static void spawn_next(bool from_bank) {
     phase = PH_DROP;
     if (!fits(&cur, cur.rot, cur.px, cur.py)) { game_over(); return; }
     if (irs_pending) { try_rotate(irs_pending); irs_pending = 0; }   // a turn pressed while the last piece was clearing
+    if (flip_pending) { piece_flip(); flip_pending = false; }
 }
 // Enter puts the falling piece in the bank, or swaps it with the banked one. Once for each piece that falls.
 static void bank_piece(void) {
@@ -139,7 +173,7 @@ static void game_reset(bool new_land) {
     memset(wlog, 0, sizeof wlog); wlog_n = wlog_total = 0;
     bank_has = false; bank_used = false; shake_t = 0; shake_amp = 0;
     cw_active = colors_idx ? colors_idx : irange(1, NCW - 1);   // Random picks a colorway for each game
-    banner_t = 0; banner[0] = 0; irs_pending = 0; soft_block = held_down; over_t = 0;
+    banner_t = 0; banner[0] = 0; irs_pending = 0; flip_pending = false; soft_block = held_down; over_t = 0;
     fx_l = fx_r = fx_d = 0; slide_x = 0; rot_flash = 0; fx_l_bad = fx_r_bad = false;
     move_dir = held_left && !held_right ? -1 : held_right && !held_left ? 1 : 0;   // from the keys really held, never left over from before
     das_t = DAS_DELAY;
@@ -384,13 +418,14 @@ static void game_key(int code, bool down) {
             } else if (code == K_UP || code == K_X || code == K_Z || code == K_SLASH || code == K_CAPS) {
                 int d = (code == K_Z || code == K_SLASH || code == K_CAPS) ? -1 : 1;   // / and Caps turn it the other way
                 if (phase == PH_DROP) try_rotate(d); else irs_pending = d;
-            } else if (code == K_ENTER) bank_piece();
+            } else if (code == K_BACKSPACE) bank_piece();
+            else if (code == K_ENTER) { if (phase == PH_DROP) piece_flip(); else flip_pending = !flip_pending; }   // Enter mirrors the piece
             else if (code == K_SPACE || code == K_P) state = ST_PAUSE;
             else if (code == K_ESC) open_menu(ST_PLAY);
             break;
         case ST_PAUSE:
-            if (code == K_SPACE || code == K_P || code == K_ENTER) state = ST_PLAY;
-            else if (code == K_ESC) open_menu(ST_PAUSE);
+            if (code == K_SPACE || code == K_P) state = ST_PLAY;
+            else if (code == K_ESC) open_menu(ST_PAUSE);   // Esc works in the pause, which shows nothing but the scenery
             break;
         case ST_OVER:
             if (code == K_ENTER || code == K_SPACE) game_reset(true);
