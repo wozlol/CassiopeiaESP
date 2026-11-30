@@ -351,7 +351,28 @@ static void draw_edit(void);
 static void key_edit(uint16_t code);
 static int step(int v, int d, int lo, int hi);
 static void apply_theme(void) { display_set_theme(themes_get(theme_idx)); settings_set("theme", theme_idx); }
-static void apply_brightness(void) { display_set_backlight(BRIGHT[bright_idx]); status_led_set_brightness(BRIGHT[bright_idx]); settings_set("bl", bright_idx); }
+// The button has one more step than the menu, below the dimmest: the screen backlight is off and the status LED stays at the dimmest level.
+// It is not saved, a restart comes back at the saved level.
+static bool bl_dark;
+static void apply_brightness(void) {
+    display_set_backlight(bl_dark ? 0 : BRIGHT[bright_idx]);
+    status_led_set_brightness(BRIGHT[bright_idx]);
+    if (!bl_dark) settings_set("bl", bright_idx);
+}
+static void menu_brightness(int d) { bl_dark = false; bright_idx = step(bright_idx, d, 0, N_BRIGHT - 1); apply_brightness(); }
+// The brightness button. Plain steps brighter, with Ctrl it steps dimmer, both loop round through the backlight off step.
+static void brightness_button(void) {
+    if (ctrl) {
+        if (bl_dark) { bl_dark = false; bright_idx = N_BRIGHT - 1; }
+        else if (bright_idx == 0) bl_dark = true;
+        else bright_idx--;
+    } else {
+        if (bl_dark) { bl_dark = false; bright_idx = 0; }
+        else if (bright_idx == N_BRIGHT - 1) bl_dark = true;
+        else bright_idx++;
+    }
+    apply_brightness();
+}
 
 static void apply_font(int idx) {
     if (idx < 0 || idx >= display_font_count()) return;
@@ -2030,7 +2051,7 @@ static void key_menu(uint16_t code) {
             int d = code == HID_RIGHT ? 1 : -1;
             if (menu_sel == M_THEME) { theme_idx = (theme_idx + d + themes_count()) % themes_count(); apply_theme(); }
             else if (menu_sel == M_FONT) apply_font(font_idx + d);
-            else if (menu_sel == M_BRIGHT) { bright_idx = step(bright_idx, d, 0, N_BRIGHT - 1); apply_brightness(); }
+            else if (menu_sel == M_BRIGHT) menu_brightness(d);
             else if (menu_sel == M_CAPSKEY) { capskey = (capskey + d + N_CAPS_ACTIONS) % N_CAPS_ACTIONS; settings_set("capskey", capskey); }
             else if (menu_sel == M_BG) { flat_bg = !flat_bg; display_set_flat_backgrounds(flat_bg); settings_set("flatbg", flat_bg); }
             break;
@@ -2506,7 +2527,7 @@ static bool cm_key(uint16_t code) {
 // Keys when no screen is open: scrolling, selecting, the clipboard keys and the session switch keys.
 static bool hotkeys(uint16_t code) {
     bool arrow = code >= HID_RIGHT && code <= HID_UP;
-    if (code == A11_KEY_BACKLIGHT) { bright_idx = ctrl ? (bright_idx == 0 ? N_BRIGHT - 1 : bright_idx - 1) : (bright_idx == N_BRIGHT - 1 ? 0 : bright_idx + 1); apply_brightness(); return true; }
+    if (code == A11_KEY_BACKLIGHT) { brightness_button(); return true; }
     if (ctrl && (code == HID_MINUS || code == HID_EQUALS)) { apply_font(font_idx + (code == HID_EQUALS ? 1 : -1)); return true; }
     if (alt && !ctrl && code == 17) { hop_next(); redraw(); return true; }   // Alt N, the next computer
     if (alt && !ctrl && code == 11) {   // Alt H, read the history of this session
@@ -2599,7 +2620,7 @@ bool ui_handle(a11_event_t *evp) {
     if (ev.down) gui_tap = false;
     if (ev.down && code == A11_HID_CAPS_LOCK) { set_caps(!caps); return state != UI_OFF; }
     if (!ev.down) return state != UI_OFF;
-    if (state == UI_LOCK && code == A11_KEY_BACKLIGHT) { bright_idx = ctrl ? (bright_idx == 0 ? N_BRIGHT - 1 : bright_idx - 1) : (bright_idx == N_BRIGHT - 1 ? 0 : bright_idx + 1); apply_brightness(); redraw(); return true; }   // the brightness button works on the PIN screen too
+    if (state == UI_LOCK && code == A11_KEY_BACKLIGHT) { brightness_button(); redraw(); return true; }   // the brightness button works on the PIN screen too
     if (state == UI_LOCK) {
         // The Library and the loader are open from the PIN screen. The Library holds no keys, and the loader is open to anyone who holds the unit.
         if (code == A11_HID_ESCAPE) { app_switch("library"); return true; }   // Esc on the PIN screen goes right to the Library
@@ -2621,8 +2642,7 @@ bool ui_handle(a11_event_t *evp) {
     }
     // The brightness button works in every menu too, not only in the terminal. The menu row shows the new level.
     if (state != UI_OFF && state != UI_SEC_CAPTURE && code == A11_KEY_BACKLIGHT) {
-        bright_idx = ctrl ? (bright_idx == 0 ? N_BRIGHT - 1 : bright_idx - 1) : (bright_idx == N_BRIGHT - 1 ? 0 : bright_idx + 1);
-        apply_brightness();
+        brightness_button();
         redraw();
         return true;
     }
