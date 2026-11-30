@@ -450,6 +450,7 @@ static uint8_t moon_spr[57 * 57];
 static struct { float x, y, b, ph, sp; uint8_t tint; } stars[NSTARS];
 static struct { float x, y, sp; int np; float ox[NPUFF], oy[NPUFF], rx[NPUFF], ry[NPUFF], rot[NPUFF]; float dens; } clouds[NCLOUD];
 static int ncloud;
+static float lava_g = 90;                 // how yellow this land's lava is
 static bool rays_sun, rays_moon;         // whether this land has light beams, not every land does, and when it does they stay until the sun or moon is gone
 static float aur_ph, aur_hue, aur_c[SW], aur_k[SW];
 static float shoot_x, shoot_y, shoot_vx, shoot_vy, shoot_t, shoot_wait;
@@ -692,7 +693,7 @@ static void gen_scene(uint32_t seed) {
     scene_seed = (int)seed;
     srng ^= seed * 2654435761u;
     if (!srng) srng = 1;
-    static const int BW[10] = {12, 12, 9, 9, 12, 12, 9, 9, 8, 8};
+    static const int BW[10] = {12, 12, 9, 9, 12, 12, 9, 9, 8, 3};   // the volcano is rare
     int t = sirange(0, 99), bi = 0;
     for (; bi < 9; bi++) { t -= BW[bi]; if (t < 0) break; }
     biome = dbg_biome >= 0 ? dbg_biome : bi;
@@ -756,11 +757,23 @@ static void gen_scene(uint32_t seed) {
                 for (int y = top; y < top + depth && y < water_y; y++) if ((scene_map[y * SW + x] >> 3) == id) scene_map[y * SW + x] = 57;
             }
         }
-        if (biome == 9 && k == 1) {   // lava at the top and one slow run down the side
-            int top = ridge_top[k][cone_x];
-            for (int x = cone_x - 5; x <= cone_x + 5; x++) for (int y = ridge_top[k][x]; y < ridge_top[k][x] + 3; y++) mset(x, y, 58);
-            int lx = cone_x + 2;
-            for (int y = top; y < top + 26; y++) { lx += sirange(0, 1); mset(lx, y, 58); mset(lx + 1, y, 58); }
+        if (biome == 9 && k == 1) {   // a volcano is dormant, simmering or erupting, and every one is different
+            int mode = sirange(0, 9);
+            lava_g = sfrange(55, 135);   // from red to yellow orange
+            if (mode >= 3) {
+                int top = ridge_top[k][cone_x], cw = mode >= 6 ? sirange(4, 10) : sirange(2, 5);   // the crater glow, wider when erupting
+                for (int x = cone_x - cw; x <= cone_x + cw; x++) for (int y = ridge_top[k][x]; y < ridge_top[k][x] + sirange(2, 4); y++) mset(x, y, 58);
+                int ns = mode >= 6 ? sirange(1, 4) : sirange(0, 1);   // streams of lava down the sides, some branch
+                for (int s = 0; s < ns; s++) {
+                    int dir = sirange(0, 1) ? 1 : -1, lx = cone_x + sirange(-cw, cw), len = sirange(14, 48), wd = sirange(1, 3);
+                    for (int y = top; y < top + len; y++) {
+                        lx += dir * sirange(0, 1);
+                        if (sirange(0, 9) == 0) lx += dir * sirange(1, 2);   // a jog
+                        for (int w = 0; w < wd; w++) mset(lx + w, y, 58);
+                        if (len > 30 && y == top + len / 2 && sirange(0, 1)) { int bx = lx; for (int yy = y; yy < y + len / 3; yy++) { bx += dir; mset(bx, yy, 58); } }   // a branch
+                    }
+                }
+            }
         }
         bool trees = B->tree != TR_NONE && (k >= nlayer - 2) && !(biome == 7 && k < nlayer - 1);
         if (trees) {
@@ -956,7 +969,7 @@ static void pal_compute(float t) {
     float flick = 0.8f + 0.2f * sinf(t * 7.0f) * sinf(t * 2.3f + 1);
     pal_set(56, 255 * flick, 196 * flick, 104 * flick);
     pal_set(57, 40 + 170 * light + sk_hor[0] * 0.25f, 46 + 170 * light + sk_hor[1] * 0.25f, 66 + 160 * light + sk_hor[2] * 0.25f);
-    pal_set(58, 230 + 25 * flick, 90 + 40 * flick, 30);
+    pal_set(58, 230 + 25 * flick, lava_g * (0.8f + 0.4f * flick), 30);
     for (int b = 0; b < 63; b++) {   // the sky, with a dither so the dark colors do not band
         sky_rgb(b * 4 + 2, c);
         for (int k = 0; k < 16; k++) pal_n[IDX_SKY + b][k] = rgb_dither((int)(c[0] * pfade), (int)(c[1] * pfade), (int)(c[2] * pfade), BAYER[k >> 2][k & 3]);

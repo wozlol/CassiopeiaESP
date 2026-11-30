@@ -508,8 +508,8 @@ static void draw_effects_band(void) {
 static const a11_font_t *F_S, *F_M, *F_L;
 static char numbuf[16];
 static const char *fmt_int(int32_t v) { snprintf(numbuf, sizeof numbuf, "%ld", (long)v); return numbuf; }
-static void panel_l(int *x0, int *y0, int *x1, int *y1) { *x1 = bx0 - RB - 6; *x0 = *x1 - 92; if (*x0 < 2) *x0 = 2; *y0 = 6; *y1 = SH + 10; }
-static void panel_r(int *x0, int *y0, int *x1, int *y1) { *x0 = bx1 + RB + 6; *x1 = *x0 + 92; if (*x1 > SW - 4) *x1 = SW - 4; *y0 = 6; *y1 = SH + 10; }
+static void panel_l(int *x0, int *y0, int *x1, int *y1) { *x1 = bx0 - RB - 6; *x0 = *x1 - 92; if (*x0 < 2) *x0 = 2; *y0 = 5; *y1 = SH - 5; }
+static void panel_r(int *x0, int *y0, int *x1, int *y1) { *x0 = bx1 + RB + 6; *x1 = *x0 + 92; if (*x1 > SW - 4) *x1 = SW - 4; *y0 = 5; *y1 = SH - 5; }
 
 // The words made so far are listed on the left. Everything else, level, score, the place, and what comes next, is on the right.
 // Packs the three next pieces into a small grid of cells without overlap, scanning from the top and starting from the right for every second piece.
@@ -600,7 +600,7 @@ static void draw_hud_band(void) {
             int bcs = 52 / s->h[S.bank.rot];
             int wfit = (rx - lx) / s->w[S.bank.rot];
             bcs = bcs > wfit ? wfit : bcs; bcs = bcs > 12 ? 12 : bcs < 6 ? 6 : bcs;
-            int bx = rx - s->w[S.bank.rot] * bcs, by = SH - 6 - s->h[S.bank.rot] * bcs;
+            int bx = rx - s->w[S.bank.rot] * bcs, by = SH - 13 - s->h[S.bank.rot] * bcs;
             mini_alpha = S.bank_used ? 7 : 12;
             for (int i = 0; i < s->n; i++) draw_mini(bx - 6 + s->c[S.bank.rot][i].x * bcs, by - 6 + s->c[S.bank.rot][i].y * bcs, bcs, S.bank.hue, 0, S.bank.bomb);
             mini_alpha = S.bank_used ? 16 : 30;

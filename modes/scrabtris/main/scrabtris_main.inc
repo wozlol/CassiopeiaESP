@@ -398,6 +398,9 @@ int main(int argc, char **argv) {
         save_ppm(argv[2], nm, host_panel);
         printf("land%d %s, hour %.1f, phase %.2f, aurora %d, clouds %d, flies %d, weather %d\n", g, scene_name, hours, moon_phase, aurora_on, ncloud, nfly, wx_kind);
     }
+    state = ST_PAUSE; dbg_biome = 9;   // six volcanos, to see how different they are
+    for (int v = 0; v < 6; v++) { dbg_season = 1; gen_scene(1000 + v * 77); hours = 21.0f; scene_fade = 1; scene_state = 0; force_full = true; for (int i = 0; i < 6; i++) step_frame(false, false, argv[2], NULL); char nm[32]; snprintf(nm, sizeof nm, "lava%d", v); save_ppm(argv[2], nm, host_panel); }
+    dbg_biome = -1;
     // every visitor once, in the middle of the screen at night over a lake, to see the pictures
     dbg_biome = 4; dbg_season = 3; gen_scene(4242); hours = 18.2f; scene_fade = 1; scene_state = 0; quality = 0;
     aurora_on = 1; bake_bg(); hours = 23.0f; quality = 0; force_full = true; state = ST_PAUSE;
