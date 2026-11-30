@@ -459,7 +459,8 @@ static void draw_tri(int tipx, int cy, int s, int dir /*0 left, 1 right, 2 down*
         int px, py;
         if (dir == 0) { px = tipx + abs(i) + j; py = cy + i; }
         else if (dir == 1) { px = tipx - abs(i) - j; py = cy + i; }
-        else { px = tipx + i; py = cy - abs(i) - j; }
+        else if (dir == 2) { px = tipx + i; py = cy - abs(i) - j; }
+        else { px = tipx + i; py = cy + abs(i) + j; }   // pointing up
         if (py < band_y0 || py >= band_y1 || !in_clip(px)) continue;
         uint16_t *p = &PIX(px, py);
         *p = blend565(*p, col, a);
@@ -623,12 +624,15 @@ static void draw_hud_band(void) {
     {   // the three next pieces, with their letters, packed into the free space so they never overlap, in order from the top and staggered left and right
         int aw = rx - lx, ah = 262 - 138, pos[3][2], cs = 12, gw = 0;
         bool ok = false;
-        for (cs = 12; cs >= 7 && !ok; cs--) {
+        for (cs = 13; cs >= 7 && !ok; cs--) {
             gw = aw / cs;
             for (int gap = 1; gap >= 0 && !ok; gap--) ok = next_pack(cs, gw, ah / cs, gap, pos);
             if (ok) break;
         }
         if (!ok) { cs = 7; gw = aw / cs; next_pack(cs, gw, ah / cs, 0, pos); }
+        int used = 0, gh = ah / cs;   // spread the pieces down the free space, so there is no empty gap under them
+        for (int n = 0; n < 3; n++) { int e = pos[n][1] + shapes[nextq[n].shape].h[nextq[n].rot]; if (e > used) used = e; }
+        for (int n = 1; n < 3; n++) pos[n][1] += (gh - used) * n / 2;
         int ox = lx + (aw - gw * cs) / 2;
         for (int n = 0; n < 3; n++) {
             const Piece *p = &nextq[n];
@@ -695,9 +699,9 @@ static void list_draw(int cx, int y0, int vis, int step, int n, int sel, bool ga
     if (top > n - vis) top = n - vis;
     if (top < 0) top = 0;
     for (int r = 0; r < vis && top + r < n; r++) list_row(cx, y0 + r * step, top + r, sel, game_menu);
-    uint16_t dm = rgb(190, 200, 226);
-    if (top > 0) draw_text_sh(F_S, cx + 128, y0 - 6, "^", dm, 28);
-    if (top + vis < n) draw_text_sh(F_S, cx + 128, y0 + (vis - 1) * step + 10, "v", dm, 28);
+    uint16_t dm = rgb(200, 210, 236);   // a matching pair of small triangles, up and down
+    if (top > 0) draw_tri(cx + 132, y0 - 2, 5, 3, dm, 26);
+    if (top + vis < n) draw_tri(cx + 132, y0 + (vis - 1) * step + 17, 5, 2, dm, 26);
 }
 
 static void draw_title_band(float t) {
