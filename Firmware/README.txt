@@ -1,5 +1,7 @@
 CassiopeiaESP firmware, TEST BUILD.
 
+Version 0.5.149: mode1.bin and library.bin allocate Vault folder listings in PSRAM. Large desktop imports could unlock successfully but show Nothing here when their directory listing exhausted internal RAM. Subfolders are preserved by the desktop importer. Tests import 700 files in nested folders and enumerate them through the firmware VFS with internal allocations limited to 64 KB. No Vault format change or reimport is required.
+
 Version 0.5.148: mode1.bin and library.bin allocate the vault file list and index buffers in PSRAM, fixing silent creation/unlock failures caused by an 816 KB allocation in internal memory. Unlock failures stay on the password screen with a message, an unlocked vault is titled Vault, and Receive files is always in its menu (Library explains that uploads use Terminal). Closing Receive refreshes the file list. Host tests cover creation, wrong and correct passwords, upload, replacement, deletion and recovery from an old creation failure that left only a header.
 
 Version 0.5.147: mode1.bin and library.bin show d delete in the file list and accept Ctrl Backspace to request deletion in Terminal, Library and Vault. Press y to confirm; any other key cancels. Folders include everything inside. The Reddit helper and unfinished handheld work are saved separately on the reddit-experiments branch. Both firmware images built successfully; not yet checked on the handheld. Other images remain at their previous versions.

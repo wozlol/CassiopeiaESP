@@ -14,11 +14,18 @@ class ImportTest(unittest.TestCase):
     def setUpClass(cls):
         cls.build = tempfile.TemporaryDirectory()
         lib = Path(cls.build.name) / 'vault.so'
+        bridge = Path(cls.build.name) / 'vfs_bridge.o'
+        subprocess.run(['cc', '-O2', '-fPIC', '-c',
+                        '-I', str(vi.ROOT / 'components/vault/test/stub'),
+                        '-I', str(vi.ROOT / 'components/vault/include'),
+                        str(vi.ROOT / 'components/vault/test/vfs_bridge.c'),
+                        '-o', str(bridge)], check=True)
         subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-Wno-deprecated-declarations',
                         '-I', str(vi.ROOT / 'components/vault/include'),
                         '-I', str(vi.ROOT / 'components/monocypher'),
                         str(vi.ROOT / 'components/vault/vault_core.c'),
                         str(vi.ROOT / 'components/monocypher/monocypher.c'),
+                        str(bridge),
                         '-o', str(lib)], check=True)
         cls.fw = C.CDLL(str(lib))
         cls.fw.vault_set_dir.argtypes = [C.c_char_p]
@@ -34,6 +41,8 @@ class ImportTest(unittest.TestCase):
         cls.fw.vault_put_write.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t]
         cls.fw.vault_put_write.restype = C.c_bool
         cls.fw.vault_put_end.argtypes, cls.fw.vault_put_end.restype = [C.c_void_p, C.c_bool], C.c_bool
+        cls.fw.test_vault_list.argtypes = [C.c_char_p, C.c_void_p, C.c_void_p, C.c_int]
+        cls.fw.test_vault_list.restype = C.c_int
 
     @classmethod
     def tearDownClass(cls):
@@ -77,6 +86,27 @@ class ImportTest(unittest.TestCase):
             return buf.raw[:n]
         finally:
             self.fw.vault_close(f)
+
+    def listing(self, path):
+        names, types = C.create_string_buffer(256 * 6001), C.create_string_buffer(6001)
+        n = self.fw.test_vault_list(path.encode(), names, types, 6001)
+        self.assertGreaterEqual(n, 0, 'VFS failed to open ' + path)
+        return {names.raw[i * 256:(i + 1) * 256].split(b'\0')[0].decode(): types.raw[i]
+                for i in range(n)}
+
+    def test_imported_subfolders_with_limited_internal_memory(self):
+        for group in range(7):
+            folder = self.source / f'group{group}' / 'nested'
+            folder.mkdir(parents=True)
+            for i in range(100):
+                (folder / f'note{i}.txt').write_text(f'{group}:{i}')
+        self.assertEqual(self.run_import(), (700, 0))
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        self.assertEqual(self.listing('/'), {'existing.txt': 8, 'Pictures': 4})
+        self.assertEqual(self.listing('/Pictures'), {f'group{i}': 4 for i in range(7)})
+        self.assertEqual(self.listing('/Pictures/group3'), {'nested': 4})
+        self.assertEqual(len(self.listing('/Pictures/group3/nested')), 100)
+        self.assertEqual(self.read('Pictures/group3/nested/note42.txt'), b'3:42')
 
     def test_large_nested_empty_and_existing_files(self):
         (self.source / 'sub').mkdir()

@@ -1,10 +1,12 @@
 // The unlocked vault as a read only folder, so the picture viewer, the sound player and the text reader open its files like any others.
 #include <dirent.h>
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_vfs.h"
 #include "vault.h"
 
@@ -93,7 +95,8 @@ static DIR *v_opendir(const char *path) {
     if (!vault_unlocked() || (*p && !is_dir_prefix(p))) { errno = ENOENT; return NULL; }
     vdir_t *d = calloc(1, sizeof *d);
     if (!d) { errno = ENOMEM; return NULL; }
-    d->e = calloc((size_t)vault_count() + 1, sizeof *d->e);
+    d->e = heap_caps_calloc((size_t)vault_count() + 1, sizeof *d->e,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!d->e) { free(d); errno = ENOMEM; return NULL; }
     size_t pl = strlen(p);
     for (int i = 0; i < vault_count(); i++) {

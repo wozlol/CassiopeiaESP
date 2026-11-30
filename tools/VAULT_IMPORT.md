@@ -1,7 +1,7 @@
 # Add files to Vault from your computer
 
-Put the SD card in your Mac and double-click **Vault Import.command** on your Desktop
-(or the launcher in this tools folder).
+Put the SD card in your Mac and double-click **Vault Import.command** in this
+project's `tools` folder.
 
 1. Select the SD card itself, such as `/Volumes/CASSIOPEIA`.
 2. Select the folder you want to add.
