@@ -356,7 +356,7 @@ static void apply_theme(void) { display_set_theme(themes_get(theme_idx)); settin
 static bool bl_dark;
 static void apply_brightness(void) {
     display_set_backlight(bl_dark ? 0 : BRIGHT[bright_idx]);
-    status_led_set_brightness(BRIGHT[bright_idx]);
+    status_led_set_brightness(bl_dark ? BRIGHT[0] : BRIGHT[bright_idx]);
     if (!bl_dark) settings_set("bl", bright_idx);
 }
 static void menu_brightness(int d) { bl_dark = false; bright_idx = step(bright_idx, d, 0, N_BRIGHT - 1); apply_brightness(); }
