@@ -64,10 +64,26 @@ static int v_stat(const char *path, struct stat *st) {
     st->st_size = (off_t)vault_file_size(i);
     return 0;
 }
+// Deleting a picture also deletes the copies kept for it (thumbnail, first view), which are named <folder>/.cache/<name>.<one letter>.
+static void remove_copies(const char *name) {
+    char pre[160];
+    const char *slash = strrchr(name, '/');
+    int n = slash ? snprintf(pre, sizeof pre, "%.*s/.cache/%s.", (int)(slash - name), name, slash + 1) : snprintf(pre, sizeof pre, ".cache/%s.", name);
+    if (n <= 0 || (size_t)n >= sizeof pre) return;
+    for (int k = vault_count() - 1; k >= 0; k--) {
+        const char *nm = vault_name(k);
+        if (!strncmp(nm, pre, (size_t)n) && nm[n] && !nm[n + 1]) vault_remove(k);
+    }
+}
 static int v_unlink(const char *path) {
-    int i = vault_find(rel(path));
+    const char *p = rel(path);
+    int i = vault_find(p);
     if (i < 0) { errno = ENOENT; return -1; }
-    return vault_remove(i) ? 0 : (errno = EIO, -1);
+    char name[160];
+    snprintf(name, sizeof name, "%s", p);
+    if (!vault_remove(i)) { errno = EIO; return -1; }
+    remove_copies(name);
+    return 0;
 }
 static int v_rmdir(const char *path) { (void)path; return 0; }   // folders are only part of the names, an empty one is simply gone
 

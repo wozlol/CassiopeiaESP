@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include "app_bright.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -514,14 +515,17 @@ static void ui_task(void *arg) {
         if (xQueueReceive(q, &ev, portMAX_DELAY) != pdTRUE) continue;
         if (ev.code == A11_HID_LEFT_CTRL || ev.code == A11_HID_CAPS_LOCK) lctrl = ev.down;
         if (!ev.down) continue;
-        if (ev.code == A11_KEY_BACKLIGHT) {   // the button steps brighter, Ctrl and the button steps dimmer, both loop round
-            static const int LEVELS[] = {10, 25, 40, 60, 80, 100};
-            int bl = settings_get("bl", 5);
-            bl = lctrl ? ((bl <= 0 || bl > 5) ? 5 : bl - 1) : ((bl < 0 || bl >= 5) ? 0 : bl + 1);
-            display_set_backlight(LEVELS[bl]);
-            status_led_set_brightness(LEVELS[bl]);
-            settings_set("bl", bl);
-            snprintf(last_msg, sizeof last_msg, "Brightness %d%%", LEVELS[bl]);
+        static int bl_idx = -1;
+        if (bl_idx < 0) { bl_idx = settings_get("bl", 5); if (bl_idx < 0 || bl_idx > 5) bl_idx = 5; }
+        if (app_bright_wake(&bl_idx, ev.code)) {   // with the backlight off the first key only turns it on, at the dimmest level
+            snprintf(last_msg, sizeof last_msg, "Brightness %d%%", app_bright_percent(bl_idx));
+            draw();
+            continue;
+        }
+        if (ev.code == A11_KEY_BACKLIGHT) {   // the button steps brighter, Ctrl and the button steps dimmer, both loop round through the backlight off step
+            app_bright_button(&bl_idx, lctrl);
+            if (app_bright_dark()) snprintf(last_msg, sizeof last_msg, "Backlight off");
+            else snprintf(last_msg, sizeof last_msg, "Brightness %d%%", app_bright_percent(bl_idx));
             draw();
             continue;
         }

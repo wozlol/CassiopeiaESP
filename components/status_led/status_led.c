@@ -136,12 +136,14 @@ static void led_task(void *arg) {
         if (blue < 0.002f) blue = 0;
         int mv, pct;
         float r = 0, g = 0, b = 0;
-        // Brightness follows the screen, from fairly dim at the lowest screen level to bright at the top.
-        float peak = 70.0f + (screen_pct - 10) * 130.0f / 90.0f;
-        if (peak < 70) peak = 70;
+        // Brightness follows the screen. At the dimmest screen level, and with the backlight off, the LED is at its actual dimmest: 30 here comes out as 3 of 255,
+        // the lowest value that still keeps green, yellow, red and blue apart. The steps above it are unchanged.
+        float peak = screen_pct <= 10 ? 30.0f : 70.0f + (screen_pct - 10) * 130.0f / 90.0f;
+        if (peak < 30) peak = 30;
         if (status_led_battery(&mv, &pct)) {
             float level = peak;
             if (charging) level *= 0.45f + 0.55f * (0.5f + 0.5f * sinf((float)(now % PULSE_US) * 6.2831853f / PULSE_US));
+            if (level < 16) level = 16;   // the pulse never dips to a value that would turn the LED fully off
             if (pct >= 40) { g = level; }
             else if (pct >= 15) { r = level; g = level * 0.55f; }
             else { r = level; }

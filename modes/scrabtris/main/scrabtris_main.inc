@@ -4,14 +4,15 @@
 #ifndef HOST
 
 #include "status_led.h"
+#include "app_bright.h"
 
 static const int BRIGHT[] = {10, 25, 40, 60, 80, 100};
 static int bright_idx = 5;
 // Same as the other programs: the brightness key steps up, with Ctrl it steps down, and it goes round at both ends.
 static void apply_brightness(int idx) {
     bright_idx = idx < 0 ? 5 : idx > 5 ? 0 : idx;
-    display_set_backlight(BRIGHT[bright_idx]);
-    settings_set("bl", bright_idx);
+    app_bright_apply(bright_idx);
+    status_led_set_brightness(1);   // this program holds the LED at the dimmest level whatever the screen is
 }
 static void do_power_off(void) {
     display_sleep(true);
@@ -35,7 +36,8 @@ static void rules_task(void *arg) {
         a11_event_t ev;
         while (xQueueReceive(keyq, &ev, 0) == pdTRUE) {
             if (ev.down && ev.code == A11_KEY_OFF) { do_power_off(); continue; }
-            if (ev.down && ev.code == A11_KEY_BACKLIGHT) { apply_brightness(a11_keys_down(A11_HID_LEFT_CTRL) ? bright_idx - 1 : bright_idx + 1); continue; }
+            if (ev.down && app_bright_wake(&bright_idx, ev.code)) { status_led_set_brightness(1); continue; }   // with the backlight off the first key only turns it on
+            if (ev.down && ev.code == A11_KEY_BACKLIGHT) { app_bright_button(&bright_idx, a11_keys_down(A11_HID_LEFT_CTRL)); status_led_set_brightness(1); continue; }
             if (ev.code == A11_HID_ESCAPE && a11_keys_down(A11_HID_LEFT_GUI)) continue;   // GUI and Esc held goes to the loader, handled elsewhere
             if (ev.code >= 0xF000) continue;
             key_big = a11_keys_down(A11_HID_LEFT_SHIFT) || a11_keys_down(A11_HID_LEFT_CTRL);

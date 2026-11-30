@@ -6,6 +6,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "app_bright.h"
 #include "a11_keys.h"
 #include "app_files.h"
 #include "app_imgview.h"
@@ -188,9 +189,7 @@ static void apply_font(int idx) {
 }
 static void apply_brightness(int idx) {
     bright_idx = idx < 0 ? 5 : idx > 5 ? 0 : idx;
-    display_set_backlight(BRIGHT[bright_idx]);
-    status_led_set_brightness(BRIGHT[bright_idx]);   // the back light dims with the screen
-    settings_set("bl", bright_idx);
+    app_bright_apply(bright_idx);   // the screen, the back light that follows it, and the saved level
 }
 // ---- the hidden vault. Nothing here is in the public documents.
 static char vpw[64], vpw1[64], vmsg[60];
@@ -944,7 +943,8 @@ static void handle_key(a11_event_t ev) {
         }
         camera_note_place(true); quit_app = APP_SLEEP; return;
     }
-    if (code == A11_KEY_BACKLIGHT) { apply_brightness(ctrl ? (bright_idx == 0 ? 5 : bright_idx - 1) : (bright_idx == 5 ? 0 : bright_idx + 1)); return; }
+    if (app_bright_wake(&bright_idx, code)) return;   // with the backlight off the first key only turns it on
+    if (code == A11_KEY_BACKLIGHT) { app_bright_button(&bright_idx, ctrl); return; }
     if (gui && code == HID_ESC && !(state == ST_EDIT && edit_dirty())) to_loader();   // not with unsaved text, GUI and Esc held still goes to the loader
     if (ctrl && state != ST_PICTURE && (code == HID_MINUS || code == HID_EQUALS)) { apply_font(font_idx + (code == HID_EQUALS ? 1 : -1)); if (state == ST_LIST) browse(cwd); return; }
     switch (state) {

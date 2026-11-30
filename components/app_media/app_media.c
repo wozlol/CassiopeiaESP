@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include "app_bright.h"
 #include "a11_keys.h"
 #include "board.h"
 #include "display.h"
@@ -179,9 +180,7 @@ static void apply_theme(int idx) {
 }
 static void apply_brightness(int idx) {
     bright_idx = idx < 0 ? 5 : idx > 5 ? 0 : idx;
-    display_set_backlight(BRIGHT[bright_idx]);
-    status_led_set_brightness(BRIGHT[bright_idx]);   // the back light dims with the screen
-    settings_set("bl", bright_idx);
+    app_bright_apply(bright_idx);   // the screen, the back light that follows it, and the saved level
 }
 static void msg_show(state_t back, const char *text) {
     snprintf(msg_text, sizeof msg_text, "%.150s", text);
@@ -658,7 +657,8 @@ static void handle_key(a11_event_t ev) {
     gui_tap = false;
     if (power_wait) { if (code == A11_KEY_ON) { power_wait = false; display_sleep(false); } return; }
     if (code == A11_KEY_OFF) { power_off(); return; }
-    if (code == A11_KEY_BACKLIGHT) { apply_brightness(ctrl ? (bright_idx == 0 ? 5 : bright_idx - 1) : (bright_idx == 5 ? 0 : bright_idx + 1)); return; }
+    if (app_bright_wake(&bright_idx, code)) return;   // with the backlight off the first key only turns it on
+    if (code == A11_KEY_BACKLIGHT) { app_bright_button(&bright_idx, ctrl); return; }
     if (gui && code == HID_ESC) { play_stop(); to_loader(); }
     if (ctrl && (code == HID_MINUS || code == HID_EQUALS) && state != ST_PICTURE) { apply_font(font_idx + (code == HID_EQUALS ? 1 : -1)); if (state == ST_BROWSE) browse(cwd); return; }
     char c = a11_hid_to_char(code, false, false);

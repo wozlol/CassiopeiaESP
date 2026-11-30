@@ -2,6 +2,7 @@
 // Everything else is in the other mm_ files, which also run on a computer for testing (see host/).
 #include <stdio.h>
 #include <sys/stat.h>
+#include "app_bright.h"
 #include "a11_keys.h"
 #include "status_led.h"
 #include "app_switch.h"
@@ -32,8 +33,8 @@ static int bright_idx = 5;
 // Same as the other programs: the brightness key steps up, with Ctrl it steps down, and it goes round at both ends.
 static void apply_brightness(int idx) {
     bright_idx = idx < 0 ? 5 : idx > 5 ? 0 : idx;
-    display_set_backlight(BRIGHT[bright_idx]);
-    settings_set("bl", bright_idx);
+    app_bright_apply(bright_idx);
+    status_led_set_brightness(1);   // this program holds the LED at the dimmest level whatever the screen is
 }
 void plat_bright(int step) { apply_brightness(bright_idx + step); }
 
@@ -125,7 +126,8 @@ void app_main(void) {
         a11_event_t ev;
         while (xQueueReceive(q, &ev, 0) == pdTRUE) {
             if (ev.down && ev.code == A11_KEY_OFF) { plat_power_off(); continue; }
-            if (ev.down && ev.code == A11_KEY_BACKLIGHT) { mm_chord(); plat_bright(a11_keys_down(A11_HID_LEFT_CTRL) ? -1 : 1); continue; }
+            if (ev.down && app_bright_wake(&bright_idx, ev.code)) { status_led_set_brightness(1); continue; }   // with the backlight off the first key only turns it on
+            if (ev.down && ev.code == A11_KEY_BACKLIGHT) { mm_chord(); app_bright_button(&bright_idx, a11_keys_down(A11_HID_LEFT_CTRL)); status_led_set_brightness(1); continue; }
             if (ev.code >= 0x100) continue;
             if (ev.code == A11_HID_ESCAPE && a11_keys_down(A11_HID_LEFT_GUI)) continue;   // GUI and Esc held goes to the loader, handled elsewhere
             mm_key(ev.code, ev.down);

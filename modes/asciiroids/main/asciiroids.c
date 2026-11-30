@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "app_bright.h"
 #include "a11_keys.h"
 #include "status_led.h"
 #include "app_switch.h"
@@ -978,8 +979,8 @@ static int bright_idx = 5;
 // Same as the other programs: the brightness key steps up, with Ctrl it steps down, and it goes round at both ends.
 static void apply_brightness(int idx) {
     bright_idx = idx < 0 ? 5 : idx > 5 ? 0 : idx;
-    display_set_backlight(BRIGHT[bright_idx]);
-    settings_set("bl", bright_idx);
+    app_bright_apply(bright_idx);
+    status_led_set_brightness(1);   // this program holds the LED at the dimmest level whatever the screen is
 }
 
 static void do_power_off(void) {
@@ -1022,7 +1023,8 @@ static void keys_key(uint16_t c) {
 static void handle_key(a11_event_t ev) {
     if (!ev.down) return;
     if (ev.code == A11_KEY_OFF) { do_power_off(); return; }
-    if (ev.code == A11_KEY_BACKLIGHT) { apply_brightness(a11_keys_down(A11_HID_LEFT_CTRL) ? bright_idx - 1 : bright_idx + 1); return; }
+    if (app_bright_wake(&bright_idx, ev.code)) return;   // with the backlight off the first key only turns it on
+    if (ev.code == A11_KEY_BACKLIGHT) { app_bright_button(&bright_idx, a11_keys_down(A11_HID_LEFT_CTRL)); return; }
     if (state == ST_KEYS) { keys_key(ev.code); return; }
     if (ev.code == A11_HID_ESCAPE && !a11_keys_down(A11_HID_LEFT_GUI)) {
         if (state != ST_TITLE) { state = ST_TITLE; return; }   // Esc goes back to the title screen, and from the title screen it exits
