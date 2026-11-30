@@ -662,7 +662,7 @@ static void draw_hud_band(void) {
         snprintf(pts, sizeof pts, "+%d", banner_pts);
         const a11_font_t *bf = text_w(F_L, banner) > bw * CELL - 8 ? F_M : F_L;   // a narrow board gets the smaller letters
         int cx = (bx0 + bx1) / 2, by = by0 + 28 - (int)((1 - f) * 14), bh = bf->h;
-        shade_rect(cx - text_w(bf, banner) / 2 - 8, by - 4, text_w(bf, banner) + 16, bh + (banner_pts >= 0 ? 38 : 10), rgb(2, 4, 12), a * 18 / 32);
+        shade_rect(cx - text_w(bf, banner) / 2 - 8, by - 4, text_w(bf, banner) + 16, bh + (banner_pts >= 0 ? 4 + F_M->h + 7 : 8), rgb(2, 4, 12), a * 18 / 32);   // the box ends right under the points line
         draw_text_center_sh(bf, cx, by, banner, rgb(255, 236, 170), a);
         if (banner_pts >= 0) draw_text_center_sh(F_M, cx, by + bh + 4, pts, rgb(255, 214, 120), a * 26 / 32);
     }
