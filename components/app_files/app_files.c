@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "app_bright.h"
+#include "app_slideshow.h"
 #include "a11_keys.h"
 #include "app_files.h"
 #include "app_imgview.h"
@@ -32,7 +33,6 @@
 #include "touch.h"
 
 #define ROOT SDCARD_MOUNT
-#define MAX_ENT 400
 #define HID_ENTER 40
 #define HID_ESC 41
 #define HID_BACKSPACE 42
@@ -58,7 +58,8 @@ static app_exit_t quit_app;
 
 typedef struct { char name[64]; bool dir; bool heart; long size; } ent_t;   // heart: it is in the folder's hearts.txt
 static ent_t *ents;
-static int nents, bsel, btop;
+static int nents, ents_cap, bsel, btop;
+static bool list_incomplete;
 static char cwd[256] = ROOT;
 static char cut_path[400];   // what x marked, moved by p
 static char del_path[400], del_name[64];
@@ -86,16 +87,14 @@ static int queued_flips(uint16_t code) {
     }
     return extra;
 }
-static int slide_secs;            // 0: no slide show, else the seconds each picture stays
-static int64_t slide_next_us;
+static app_slideshow_t slide;
 static bool slide_typing;         // the person is typing their own time
 static char slide_buf[8];
 static int slide_len;
 static void slide_start(int secs) {
     if (secs < 1) secs = 1;
     if (secs > 86400) secs = 86400;
-    slide_secs = secs;
-    slide_next_us = esp_timer_get_time() + (int64_t)secs * 1000000;
+    app_slideshow_start(&slide, secs, esp_timer_get_time());
     char n[24];
     if (secs % 60 == 0) snprintf(n, sizeof n, "> %dm", secs / 60); else snprintf(n, sizeof n, "> %ds", secs);
     imgview_note(n);
@@ -110,7 +109,7 @@ static const int TL_COLS[3] = {4, 5, 7}, TL_W[3] = {120, 96, 68}, TL_H[3] = {106
 #define TCH (TL_H[tlevel])
 #define TIW 116
 #define TIH 102
-#define TMAX_KEEP 96
+#define TMAX_KEEP 32
 static int *tpics, ntp, tsel, toff;   // indices into ents, how many, the selected one, scroll offset in pixels
 static uint16_t **tthumb; static uint8_t *tfail;
 static uint16_t *tscreen;
@@ -202,7 +201,12 @@ static char vurl[80];
 void files_set_receive_handler(const char *(*h)(bool on)) { receive_handler = h; }
 void files_open_vault(void) { vault_start = true; }
 static bool in_vault(void) { return !strncmp(cwd, VAULT_MOUNT, strlen(VAULT_MOUNT)); }
-static void vault_begin(void) { vpw[0] = 0; vpwl = 0; vmsg[0] = 0; state = vault_exists() ? ST_VPW : ST_VNEW; }
+static void vault_begin(void) {
+    imgview_cache_free();   // leave RAM for Argon2 and a large file index
+    free(ents); ents = NULL; nents = ents_cap = 0;
+    vpw[0] = 0; vpwl = 0; vmsg[0] = 0;
+    state = vault_exists() ? ST_VPW : ST_VNEW;
+}
 static void msg_show(const char *fmt, const char *a);
 static const char MAC_SCRIPT[] =
 "#!/bin/bash\n"
@@ -346,18 +350,24 @@ static void hearts_toggle(int idx) {
 }
 static void browse(const char *dir) {
     if (vault_unlocked() && strncmp(dir, VAULT_MOUNT, strlen(VAULT_MOUNT))) { imgview_cache_free(); vault_lock(); }   // leaving the vault locks it, after what was being made in the background is done
-    if (!ents) ents = heap_caps_calloc(MAX_ENT, sizeof(ent_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    free(ents); ents = NULL; ents_cap = 0;   // a large folder must not keep its allocation after leaving
     if (dir != cwd) snprintf(cwd, sizeof cwd, "%s", dir);
-    nents = 0; bsel = 0; btop = 0;
+    nents = 0; bsel = 0; btop = 0; list_incomplete = false;
     DIR *d = opendir(dir);
-    if (!d) return;
+    if (!d) { list_incomplete = true; return; }
     struct dirent *e;
-    while ((e = readdir(d)) && nents < MAX_ENT) {
+    while ((e = readdir(d))) {
         if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof ents[0].name) continue;
         char p[400];
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
         struct stat st;
         if (stat(p, &st) != 0) continue;
+        if (nents == ents_cap) {
+            int cap = ents_cap + 128;
+            ent_t *next = heap_caps_realloc(ents, (size_t)cap * sizeof *ents, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!next) { list_incomplete = true; break; }
+            ents = next; ents_cap = cap;
+        }
         ent_t *x = &ents[nents++];
         memset(x, 0, sizeof *x);   // a slot used before must not keep its old heart
         snprintf(x->name, sizeof x->name, "%.63s", e->d_name);
@@ -398,6 +408,7 @@ static void preload_around(int idx, int dir) {
 // keep_view: carry the zoom and place over from the picture that was on screen. dir: which way the person is going.
 static bool show_picture_dir(int idx, bool keep_view, int dir) {
     free(tscreen); tscreen = NULL;   // the thumbnail frame is not needed while a picture is open
+    if (tthumb) for (int i = 0; i < ntp; i++) { free(tthumb[i]); tthumb[i] = NULL; }   // disk thumbnails can be read again on return
     char p[400];
     snprintf(p, sizeof p, "%.255s/%.100s", cwd, ents[idx].name);
     bool ok = keep_view ? imgview_switch(p) : imgview_file(p);
@@ -432,7 +443,7 @@ static void thumbs_scroll_to_sel(void) {
     if (toff < 0) toff = 0;
 }
 static void leave_picture(void) {
-    slide_secs = 0; slide_typing = false;
+    slide.seconds = 0; slide_typing = false; slide.paused = false;
     imgview_close();
     if (from_thumbs && ntp) {
         for (int k = 0; k < ntp; k++) if (tpics[k] == pic_idx) tsel = k;
@@ -518,7 +529,8 @@ static bool thumbs_step(void) {
     if (pick < 0) return false;
     int made = 0;
     for (int i = 0; i < ntp; i++) if (tthumb[i]) made++;
-    if (made >= TMAX_KEEP) {   // keep memory in check, the one furthest from the screen goes
+    int keep = last - first > TMAX_KEEP ? last - first : TMAX_KEEP;
+    if (made >= keep) {   // retain visible thumbnails and only a small margin around them
         int far = -1, fd = -1, mid = (first + last) / 2;
         for (int i = 0; i < ntp; i++) if (tthumb[i] && abs(i - mid) > fd) { fd = abs(i - mid); far = i; }
         if (far >= 0) { free(tthumb[far]); tthumb[far] = NULL; }
@@ -567,7 +579,7 @@ static void do_delete(int idx, bool from_thumbs_view) {
     if (!show_picture_dir(n, true, 1)) { leave_picture(); msg_show("%s", imgview_error()); }
 }
 static void request_delete(int idx, bool from_thumbs_view) {
-    slide_secs = 0;   // a slide show stops for the question
+    slide.seconds = 0;   // a slide show stops for the question
     pdel_idx = idx; pdel_from_thumbs = from_thumbs_view; pdel_was_thumbs = from_thumbs;
     if (!from_thumbs_view) { imgview_stash(); imgview_close(); }
     else display_raw(false);
@@ -684,14 +696,14 @@ static void draw_screen(void) {
     if (in_vault()) snprintf(b, sizeof b, "Vault  %.200s", cwd + strlen(VAULT_MOUNT));
     else snprintf(b, sizeof b, "Files  %.200s", cwd + strlen(ROOT));
     header(b);
-    const char *hint = state == ST_POPUP ? "Enter picks  Esc closes" : "Enter open  d delete  Esc up  m menu";
+    const char *hint = state == ST_POPUP ? "Enter picks  Esc closes" : list_incomplete ? "Partial list: low memory  Esc up  m menu" : "Enter open  d delete  Esc up  m menu";
     last_foot_n = foot_n_for(hint);
     int visible = rows - 1 - last_foot_n;
     fix_top(bsel, &btop, visible, nents);
     display_set_scrollbar(btop, visible, nents);
     int below = 1 + (nents < visible ? nents : visible) + 1;   // the first row under the list
     if (!sdcard_ok()) put_flow(below, 1, "No card, or it could not be read.", 0);
-    else if (nents == 0) put_flow(2, 1, "Nothing here.", ATTR_BOLD);
+    else if (nents == 0) put_flow(2, 1, list_incomplete ? "Folder could not be read. Try closing and reopening Files." : "Nothing here.", ATTR_BOLD);
     for (int i = 0; i < visible && btop + i < nents; i++) {
         ent_t *x = &ents[btop + i];
         app_icon_t ic = x->dir ? IC_FOLDER : is_jpeg(x->name) ? IC_PICTURE : is_sound(x->name) ? IC_SOUND : IC_FILE;
@@ -839,7 +851,11 @@ static void key_list(uint16_t code) {
         else edit_launch(p);
     }
 }
-static void vault_leave(void) { state = ST_LIST; if (vault_from_start) { vault_from_start = false; quit_app = APP_BACK; } }
+static void vault_leave(void) {
+    state = ST_LIST;
+    if (vault_from_start) { vault_from_start = false; quit_app = APP_BACK; }
+    else browse(in_vault() && !vault_unlocked() ? ROOT : cwd);
+}
 static void draw(void);
 static void key_vault(uint16_t code) {
     char c = a11_hid_to_char(code, shift, false);
@@ -853,7 +869,7 @@ static void key_vault(uint16_t code) {
             bool ok = vault_unlock(vpw);
             memset(vpw, 0, sizeof vpw); vpwl = 0;
             if (ok) { browse(VAULT_MOUNT); state = ST_LIST; vmsg[0] = 0; }
-            else snprintf(vmsg, sizeof vmsg, "Could not unlock. Check password and card.");
+            else snprintf(vmsg, sizeof vmsg, "%s", vault_last_error() ? vault_last_error() : "Could not unlock. Check password and card.");
         } else if (state == ST_VNEW) {
             if (vpwl < 8) snprintf(vmsg, sizeof vmsg, "At least 8 characters.");
             else { memcpy(vpw1, vpw, sizeof vpw); memset(vpw, 0, sizeof vpw); vpwl = 0; state = ST_VNEW2; }
@@ -1057,7 +1073,7 @@ static void handle_key(a11_event_t ev) {
                 break;
             }
             if (dg >= '0' && dg <= '9') {   // 1 to 9 start a slide show with that many seconds between pictures, Ctrl with 1 to 9 is that many tens of minutes, 0 stops it
-                if (dg == '0') { slide_secs = 0; imgview_note("||"); }
+                if (dg == '0') { slide.seconds = 0; slide.paused = false; imgview_note("||"); }
                 else slide_start(ctrl ? (dg - '0') * 600 : dg - '0');
                 break;
             }
@@ -1065,6 +1081,12 @@ static void handle_key(a11_event_t ev) {
                 int saved = settings_get("slidesecs", 0);
                 if (dg == 's' && saved > 0) { slide_start(saved); break; }
                 slide_typing = true; slide_len = 0; slide_buf[0] = 0; slide_prompt();
+                break;
+            }
+            if (in_vault() && code == HID_SPACE) {
+                if (app_slideshow_pause(&slide, esp_timer_get_time())) {
+                    imgview_note(slide.paused ? "||" : ">");
+                }
                 break;
             }
             if ((code == HID_LEFT || code == HID_RIGHT) && (alt || shift) && !ctrl) {   // Alt: the first or the last picture. Shift: the next picture with a heart.
@@ -1077,7 +1099,7 @@ static void handle_key(a11_event_t ev) {
                 if (n >= 0 && n != pic_idx) {
                     pic_idx = n; bsel = n;
                     if (!show_picture_dir(n, true, dir)) { leave_picture(); msg_show("%s", imgview_error()); }
-                    if (slide_secs) slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;
+                    if (slide.seconds) slide.next_us = esp_timer_get_time() + (int64_t)slide.seconds * 1000000;
                 }
                 break;
             }
@@ -1087,7 +1109,7 @@ static void handle_key(a11_event_t ev) {
                 int n = next_picture_wrap(pic_idx, dir);
                 for (int more = queued_flips(code); more > 0 && n != pic_idx; more--) { int m = next_picture_wrap(n, dir); if (m == n) break; n = m; }   // pressed again before this one showed: go past
                 if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, dir)) { leave_picture(); msg_show("%s", imgview_error()); } }
-                if (slide_secs) slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;   // a flip by hand starts the wait again
+                if (slide.seconds) slide.next_us = esp_timer_get_time() + (int64_t)slide.seconds * 1000000;   // a flip by hand starts the wait again
             }
             else if (act == IV_HEART) { hearts_toggle(pic_idx); imgview_set_heart(ents[pic_idx].heart); }
             else if (act == IV_DELETE) request_delete(pic_idx, false);
@@ -1168,6 +1190,7 @@ static bool ejected_hold(void) { return ejected; }   // after an eject nothing i
 app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
     kq = q;
     quit_app = APP_NONE;
+    slide = (app_slideshow_t){0}; slide_typing = false;
     shift = ctrl = alt = gui = gui_tap = false;
     state = ST_LIST;
     font_idx = settings_get("font", 0);
@@ -1214,16 +1237,16 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
             else if (state == ST_NOCARD && !ejected_hold() && (sdcard_problem() != 2 || now - last_try > 8000000) && sdcard_async_state() == 0) { last_try = now; sdcard_mount_async(); }
             if (sdcard_async_state() >= 2) { bool found = sdcard_async_state() == 2; sdcard_async_ack(); if (found && state == ST_NOCARD) { snprintf(cwd, sizeof cwd, "%s", ROOT); browse(cwd); state = ST_LIST; ejected = false; changed = true; } else if (found) { /* mounted while the list was showing: nothing to do */ } changed = true; }
         }
-        if (slide_secs || imgview_animating()) app_activity();   // the screen is being watched, not idle
+        if ((slide.seconds && !slide.paused) || imgview_animating()) app_activity();   // the screen is being watched, not idle
         if (state == ST_PICTURE) {
             if (imgview_tick()) last_draw = now;   // the next frame of an animation
-            if (slide_secs && !slide_typing && esp_timer_get_time() >= slide_next_us) {   // the slide show goes on to the next picture and round to the first at the end
+            if (!slide_typing && app_slideshow_due(&slide, esp_timer_get_time())) {   // the slide show goes on to the next picture and round to the first at the end
                 int n = next_picture(pic_idx, 1);
                 if (n == pic_idx) { for (int i = 0; i < nents; i++) if (is_picture_ent(i)) { n = i; break; } }
                 imgview_set_quiet(true);   // the slide show changes the picture by itself, no Loading note for that
                 if (n != pic_idx) { pic_idx = n; bsel = n; if (!show_picture_dir(n, true, 1)) { leave_picture(); msg_show("%s", imgview_error()); } }
                 imgview_set_quiet(false);
-                slide_next_us = esp_timer_get_time() + (int64_t)slide_secs * 1000000;
+                slide.next_us = esp_timer_get_time() + (int64_t)slide.seconds * 1000000;
             }
         }
         if (state == ST_THUMBS) {
@@ -1239,6 +1262,8 @@ app_exit_t files_app(QueueHandle_t q, QueueHandle_t tq) {
     if (state == ST_VRECV && receive_handler) receive_handler(false);
     imgview_cache_free();
     vault_lock();
+    thumbs_free();
+    free(ents); ents = NULL; nents = ents_cap = 0;
     if (scr) memset(scr, 0, (size_t)cols * rows * sizeof *scr);   // the last screen may have been text from a vault file
     if (back_buf) memset(back_buf, 0, (size_t)cols * rows * sizeof *scr);
     free(scr); free(back_buf);

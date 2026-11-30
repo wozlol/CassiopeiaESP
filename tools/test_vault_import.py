@@ -21,11 +21,12 @@ class ImportTest(unittest.TestCase):
                         '-I', str(vi.ROOT / 'components/vault/include'),
                         str(vi.ROOT / 'components/vault/test/vfs_bridge.c'),
                         '-o', str(bridge)], check=True)
-        subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-Wno-deprecated-declarations',
+        subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-Wno-deprecated-declarations', '-DVAULT_TEST_MEMORY',
                         '-I', str(vi.ROOT / 'components/vault/include'),
                         '-I', str(vi.ROOT / 'components/monocypher'),
                         '-I', str(vi.ROOT / 'components/app_imgview/include'),
                         str(vi.ROOT / 'components/vault/vault_core.c'),
+                        str(vi.ROOT / 'components/vault/test/memory.c'),
                         str(vi.ROOT / 'components/monocypher/monocypher.c'),
                         str(vi.ROOT / 'components/app_imgview/jpeg_enc.c'),
                         str(bridge),
@@ -46,6 +47,10 @@ class ImportTest(unittest.TestCase):
         cls.fw.vault_put_end.argtypes, cls.fw.vault_put_end.restype = [C.c_void_p, C.c_bool], C.c_bool
         cls.fw.test_vault_list.argtypes = [C.c_char_p, C.c_void_p, C.c_void_p, C.c_int]
         cls.fw.test_vault_list.restype = C.c_int
+        cls.fw.test_vault_memory_limit.argtypes = [C.c_size_t]
+        cls.fw.test_vault_memory_used.restype = C.c_size_t
+        cls.fw.test_vault_memory_peak.restype = C.c_size_t
+        cls.fw.vault_remove.argtypes, cls.fw.vault_remove.restype = [C.c_int], C.c_bool
 
     @classmethod
     def tearDownClass(cls):
@@ -53,6 +58,7 @@ class ImportTest(unittest.TestCase):
         cls.build.cleanup()
 
     def setUp(self):
+        self.fw.test_vault_memory_limit(8 * 1024 * 1024)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.card = self.root / 'card'
@@ -69,6 +75,7 @@ class ImportTest(unittest.TestCase):
 
     def tearDown(self):
         self.fw.vault_lock()
+        self.assertEqual(self.fw.test_vault_memory_used(), 0)
         self.tmp.cleanup()
 
     def snapshot(self):
@@ -110,6 +117,69 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(self.listing('/Pictures/group3'), {'nested': 4})
         self.assertEqual(len(self.listing('/Pictures/group3/nested')), 100)
         self.assertEqual(self.read('Pictures/group3/nested/note42.txt'), b'3:42')
+
+    def test_large_vault_under_eight_mb_and_safe_write_failure(self):
+        crypto = vi.Crypto()
+        _, ki = crypto.keys('test password', (self.vault / 'h').read_bytes())
+        records = vi.decode_index(crypto.unseal((self.vault / 'i').read_bytes(), ki))
+        for i in range(36000):
+            records[f'bulk/group{i // 1000}/note{i}.txt'.encode()] = (i.to_bytes(8, 'little'), 10)
+        (self.vault / 'i').write_bytes(crypto.seal(vi.encode_index(records), ki))
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        self.assertEqual(self.fw.vault_count(), 36001)
+        self.assertLess(self.fw.test_vault_memory_peak(), 6 * 1024 * 1024)
+        self.assertEqual(len(self.listing('/bulk')), 36)
+        self.assertEqual(len(self.listing('/bulk/group35')), 1000)
+        self.assertEqual(self.read('existing.txt'), b'keep me')
+        # A failed allocation during a save must preserve both the old index and original.
+        before = self.snapshot()
+        used = self.fw.test_vault_memory_used()
+        self.fw.test_vault_memory_limit(used + 16)
+        f = self.fw.vault_put_begin(b'existing.txt')
+        self.assertTrue(f)
+        self.assertTrue(self.fw.vault_put_write(f, b'new', 3))
+        self.assertFalse(self.fw.vault_put_end(f, True))
+        self.assertFalse(self.fw.vault_remove(self.fw.vault_find(b'existing.txt')))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.read('existing.txt'), b'keep me')
+        self.fw.test_vault_memory_limit(8 * 1024 * 1024)
+        f = self.fw.vault_put_begin(b'added.txt')
+        self.assertTrue(f)
+        self.assertTrue(self.fw.vault_put_write(f, b'new', 3))
+        self.assertTrue(self.fw.vault_put_end(f, True))
+        self.fw.vault_lock()
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        self.assertEqual(self.read('added.txt'), b'new')
+        self.assertEqual(self.fw.vault_count(), 36002)
+        saved = vi.decode_index(crypto.unseal((self.vault / 'i').read_bytes(), ki))
+        self.assertEqual(len(saved), 36002)
+        for _ in range(3):
+            self.fw.vault_lock()
+            self.assertEqual(self.fw.test_vault_memory_used(), 0)
+            self.assertTrue(self.fw.vault_unlock(b'test password'))
+            self.assertEqual(self.read('existing.txt'), b'keep me')
+
+    def test_interrupted_index_commit_recovery(self):
+        (self.vault / 'i').rename(self.vault / 'i.prev')
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        self.assertEqual(self.read('existing.txt'), b'keep me')
+        self.fw.vault_lock()
+        (self.source / 'note.txt').write_text('new')
+        self.run_import()
+        self.assertFalse((self.vault / 'i.prev').exists())
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        self.assertEqual(self.read('existing.txt'), b'keep me')
+
+    def test_import_more_than_six_thousand_entries(self):
+        # Real desktop import across the former ceiling, with nested directories.
+        for i in range(6100):
+            folder = self.source / f'group{i // 200}'
+            folder.mkdir(exist_ok=True)
+            (folder / f'{i}.txt').write_text(str(i))
+        self.assertEqual(self.run_import(), (6100, 0))
+        self.assertTrue(self.fw.vault_unlock(b'test password'))
+        self.assertEqual(self.fw.vault_count(), 6101)
+        self.assertEqual(self.read('Pictures/group30/6099.txt'), b'6099')
 
     def jpeg(self):
         chunks = []

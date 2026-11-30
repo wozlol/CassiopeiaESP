@@ -250,19 +250,20 @@ static void free_all(void) { rf_reset(); free_rasters(); if (gifd) { gif_close(g
 // back to one, or flipping to the next, then needs no decoding. A task makes the ones next to the picture on screen while it is looked at.
 struct pc_s { char path[260]; uint32_t key; volatile int unsaved; jf_t *jf; int w, h, orient; uint16_t *ov; int ovw, ovh; uint16_t *win; int winw, winh, wind, winx0, winy0; int64_t used; volatile int state; volatile int making; };   // state: 0 free, 1 being made, 2 ready. making: a task is on its small copy right now
 #define PC_N 8
-#define PC_MAX_OV (3 * 1024 * 1024)   // the small copies together
+#define PC_MAX_OV (1536 * 1024)   // historical previews yield to metadata and the current picture
+#define FG_RESERVE (3500 * 1024)
 static pc_t pcs[PC_N];
 static SemaphoreHandle_t pc_lock;
 static void pc_init(void) { if (!pc_lock) pc_lock = xSemaphoreCreateRecursiveMutex(); }
 static void pc_drop(pc_t *e) { if (e->jf) jf_close(e->jf); free(e->ov); free(e->win); memset(e, 0, sizeof *e); }
 static pc_t *pc_find(const char *path) { for (int i = 0; i < PC_N; i++) if (pcs[i].state && !strcmp(pcs[i].path, path)) return &pcs[i]; return NULL; }
-#define PC_MAX_WIN (4 * 1024 * 1024)   // the zoomed parts kept for the pictures, together
+#define PC_MAX_WIN (2 * 1024 * 1024)
 static size_t pc_win_bytes(void) { size_t n = 0; for (int i = 0; i < PC_N; i++) if (pcs[i].win) n += (size_t)pcs[i].winw * pcs[i].winh * 2; return n; }
 static void pc_trim_win(void) {   // the saved parts of other pictures stay within their share of memory, the one on screen is kept
     xSemaphoreTakeRecursive(pc_lock, portMAX_DELAY);
-    while (pc_win_bytes() > PC_MAX_WIN) {
+    while (pc_win_bytes() > PC_MAX_WIN || heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < FG_RESERVE) {
         pc_t *best = NULL;
-        for (int i = 0; i < PC_N; i++) if (pcs[i].win && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
+        for (int i = 0; i < PC_N; i++) if (pcs[i].win && !pcs[i].making && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
         if (!best) break;
         free(best->win); best->win = NULL;
     }
@@ -279,7 +280,7 @@ static pc_t *pc_slot(void) {   // a free place, or the one used least recently t
     return best;
 }
 static void pc_trim(void) {   // keep the small copies within their share of memory
-    while (pc_bytes() > PC_MAX_OV) {
+    while (pc_bytes() > PC_MAX_OV || heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < FG_RESERVE) {
         pc_t *best = NULL;
         for (int i = 0; i < PC_N; i++) if (pcs[i].state == 2 && !pcs[i].making && pcs[i].ov && &pcs[i] != cur && (!best || pcs[i].used < best->used)) best = &pcs[i];
         if (!best) break;
@@ -293,7 +294,6 @@ static volatile int fg_busy;   // the picture on screen is being decoded, work f
 static volatile int ui_busy, ref_busy;   // the screen task is decoding, the sharpening task is decoding: fg_busy is either of them
 static volatile int64_t last_fg_us;   // the last key, touch or open of the picture on screen
 static TaskHandle_t pre_task;
-#define FG_RESERVE (3500 * 1024)   // what the picture on screen may need for a zoomed part, background work never takes the last of it
 static size_t psram_block(void) { return heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM); }
 static bool make_room(size_t need) {
     if (psram_block() >= need) return true;
@@ -461,6 +461,10 @@ static bool r_load(pc_t *e) {   // into the entry's saved part, as a whole pictu
     rhdr_t h;
     int rw = (e->w / 4) * 4, rh = (e->h / 4) * 4;
     bool ok = cio_fread(&h, sizeof h, 1, f) == 1 && h.magic == RMAGIC && h.key == e->key && h.w == e->w && h.h == e->h && h.rw == rw / 4 && h.rh == rh / 4;
+    if (ok) {
+        free(e->win); e->win = NULL;   // the caller detached its shared raster; do not hold two large windows
+        make_room((size_t)(rw / 4) * (rh / 4) * 2 + 64 * 1024);
+    }
     uint16_t *px = ok ? heap_caps_malloc((size_t)(rw / 4) * (rh / 4) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
     ok = px && cio_fread(px, 2, (size_t)(rw / 4) * (rh / 4), f) == (size_t)(rw / 4) * (rh / 4);
     cio_rclose(f);
@@ -496,6 +500,7 @@ static bool q_load(pc_t *e, uint16_t **px_out) {
     void *ck = NULL;
     uint8_t *set = NULL;
     if (ok) {
+        make_room(ovw * ovh * 2 + n * cks + n + 64 * 1024);
         px = heap_caps_malloc(ovw * ovh * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ck = heap_caps_malloc(n * cks, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         set = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1663,6 +1668,10 @@ bool imgview_file(const char *path) {
     last_fg_us = esp_timer_get_time();
     jf_set_fg_flag(&fg_busy);
     ui_busy = 1; fg_busy = 1;   // work for other pictures stops while this one opens
+    free_all(); is_open = false;   // release the old frame before allocating for the next one
+    pc_init();
+    pc_trim_win();
+    make_room(FG_RESERVE);   // cached history gives way before a slideshow/browse step allocates
     bool ok = imgview_file_inner(path);
     ui_busy = 0; fg_busy = ref_busy;
     return ok;

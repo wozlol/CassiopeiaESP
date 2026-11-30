@@ -205,7 +205,11 @@ In the file manager in Library, Terminal (Mode 1), and Vault, highlight a file o
 
 To upload into Vault, use Terminal: GUI → Web admin, turn on Web admin and Also on the home Wi-Fi; GUI → Files, Ctrl Alt S, enter the Vault password, then m → Receive files. Open the displayed address on a computer on the same Wi-Fi and drop files or folders onto the page. Keep Receive open until each upload says ok, then press Esc to refresh the list. If Web admin asks for a code, log into its main page first. Library can browse Vault and points to Terminal for uploads. Successful unlock shows Vault in the header; an unsuccessful unlock stays at the password screen with a message.
 
-For large Vault imports, put the SD card in the Mac and run `tools/Vault Import.command`. Choose the card and source folder, then enter the existing Vault password. The computer encrypts files directly onto the card; the handheld can open them immediately after unlocking. Existing names are skipped and source files are kept. See [the desktop Vault importer instructions](tools/VAULT_IMPORT.md) for replacement and command-line options.
+For large Vault imports, put the SD card in the Mac and run `tools/vault-import.command`. Choose the card and source folder, then enter the existing Vault password. The computer encrypts files directly onto the card; the handheld can open them immediately after unlocking. Existing names are skipped and source files are kept. See [the desktop Vault importer instructions](tools/VAULT_IMPORT.md) for replacement and command-line options.
+
+Vault no longer has a fixed 6000-entry ceiling in firmware 0.5.151. Its compact file list grows with the contents; available RAM and SD space remain practical limits. The desktop importer accepts larger collections and keeps the same encrypted format. Old pictures and thumbnail pixels give way when opening the next picture, and preview history is evicted under memory pressure.
+
+For a slideshow, open a picture and press `1`–`9` for seconds per slide. In Vault, `Space` pauses or resumes; `0` stops. Press `t`, type a number, then `s` for seconds or `m` for minutes to save a custom interval; `s` restarts with that saved interval. It loops through the current folder. Outside Vault, Space keeps its heart action.
 
 ## The text editor
 

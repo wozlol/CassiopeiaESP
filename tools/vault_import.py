@@ -14,7 +14,6 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-MAX_FILES = 6000
 CHUNK = 1024 * 1024  # a multiple of the cipher's 64-byte block
 
 
@@ -123,7 +122,7 @@ def cache_names(name):
 
 def decode_index(data):
     count, = struct.unpack_from('<I', data)
-    if count > MAX_FILES:
+    if count > (len(data) - 4) // 19:
         raise ValueError('Invalid Vault file count.')
     records, pos = {}, 4
     for _ in range(count):
@@ -207,7 +206,11 @@ def import_files(card, source, password, into='', replace=False, progress=print)
         crypto = Crypto()
         kf, ki = crypto.keys(password, (vault / 'h').read_bytes())
         index = vault / 'i'
-        original = index.read_bytes() if index.exists() else None
+        backup_index = vault / 'i.prev'
+        def current_index():
+            path = index if index.exists() else backup_index
+            return path.read_bytes() if path.exists() else None
+        original = current_index()
         records = decode_index(crypto.unseal(original, ki)) if original is not None else {}
         selected = [(p, n) for p, n in files if replace or n not in records]
         skipped = len(files) - len(selected)
@@ -221,8 +224,6 @@ def import_files(card, source, password, into='', replace=False, progress=print)
         if any(b'/'.join(parts[:i]) in names for name in names
                for parts in [name.split(b'/')] for i in range(1, len(parts))):
             raise ValueError('A destination name would be both a file and a folder. Choose a different --into folder.')
-        if len(names | {c for _, _, caches in images for c in caches.values()}) > MAX_FILES:
-            raise ValueError('This import would exceed the Vault limit of 6000 files, including image caches.')
         if not selected and not images:
             progress(f'Nothing added; {skipped} existing files skipped.')
             return 0, skipped
@@ -294,11 +295,12 @@ def import_files(card, source, password, into='', replace=False, progress=print)
                 generated += 1
         # Commit the file list only after every new encrypted file is complete.
         durable_write(stage / 'i', crypto.seal(encode_index(records), ki))
-        current = index.read_bytes() if index.exists() else None
+        current = current_index()
         if current != original:
             raise ValueError('Vault changed during the import. Retry with no other importer running.')
         os.replace(stage / 'i', index)
         committed = True
+        backup_index.unlink(missing_ok=True)
         for path in obsolete:
             try:
                 path.unlink(missing_ok=True)

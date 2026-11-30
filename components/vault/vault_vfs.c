@@ -52,7 +52,8 @@ static int v_fstat(int fd, struct stat *st) {
 }
 static bool is_dir_prefix(const char *p) {   // some file has this folder in its name
     size_t n = strlen(p);
-    for (int i = 0; i < vault_count(); i++) if (!strncmp(vault_name(i), p, n) && vault_name(i)[n] == '/') return true;
+    char name[120];
+    for (int i = 0; i < vault_count(); i++) if (vault_copy_name(i, name, sizeof name) && !strncmp(name, p, n) && name[n] == '/') return true;
     return false;
 }
 static int v_stat(const char *path, struct stat *st) {
@@ -73,7 +74,8 @@ static void remove_copies(const char *name) {
     int n = slash ? snprintf(pre, sizeof pre, "%.*s/.cache/%s.", (int)(slash - name), name, slash + 1) : snprintf(pre, sizeof pre, ".cache/%s.", name);
     if (n <= 0 || (size_t)n >= sizeof pre) return;
     for (int k = vault_count() - 1; k >= 0; k--) {
-        const char *nm = vault_name(k);
+        char nm[120];
+        if (!vault_copy_name(k, nm, sizeof nm)) continue;
         if (!strncmp(nm, pre, (size_t)n) && nm[n] && !nm[n + 1]) vault_remove(k);
     }
 }
@@ -95,12 +97,12 @@ static DIR *v_opendir(const char *path) {
     if (!vault_unlocked() || (*p && !is_dir_prefix(p))) { errno = ENOENT; return NULL; }
     vdir_t *d = calloc(1, sizeof *d);
     if (!d) { errno = ENOMEM; return NULL; }
-    d->e = heap_caps_calloc((size_t)vault_count() + 1, sizeof *d->e,
-                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!d->e) { free(d); errno = ENOMEM; return NULL; }
+    int capacity = 0;
     size_t pl = strlen(p);
     for (int i = 0; i < vault_count(); i++) {
-        const char *nm = vault_name(i);
+        char name[120];
+        if (!vault_copy_name(i, name, sizeof name)) continue;
+        const char *nm = name;
         if (pl) { if (strncmp(nm, p, pl) || nm[pl] != '/') continue; nm += pl + 1; }
         if (nm[0] == '.') continue;   // the copies kept for the pictures are never listed
         size_t len = strcspn(nm, "/");
@@ -109,6 +111,13 @@ static DIR *v_opendir(const char *path) {
         int dup = -1;
         for (int k = 0; k < d->n; k++) if (!strncmp(d->e[k].name, nm, len) && d->e[k].name[len] == 0) { dup = k; break; }
         if (dup >= 0) { if (isdir) d->e[dup].isdir = true; continue; }
+        if (d->n == capacity) {
+            int next = capacity + 32;
+            void *entries = heap_caps_calloc((size_t)next, sizeof *d->e, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!entries) { free(d->e); free(d); errno = ENOMEM; return NULL; }
+            if (d->n) memcpy(entries, d->e, (size_t)d->n * sizeof *d->e);
+            free(d->e); d->e = entries; capacity = next;
+        }
         memcpy(d->e[d->n].name, nm, len);
         d->e[d->n].name[len] = 0;
         d->e[d->n].isdir = isdir;

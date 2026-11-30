@@ -1,6 +1,6 @@
 # Add files to Vault from your computer
 
-Put the SD card in your Mac and double-click **Vault Import.command** in this
+Put the SD card in your Mac and double-click **vault-import.command** in this
 project's `tools` folder.
 
 1. Select the SD card itself, such as `/Volumes/CASSIOPEIA`.
@@ -38,9 +38,13 @@ python3 tools/vault_import.py --card /Volumes/CASSIOPEIA --replace ~/Pictures/Tr
 
 `--replace` replaces only matching names, removes their old picture cache entries,
 and keeps unrelated Vault files. Without it, existing files are skipped.
-Vault supports 6000 files, paths shorter than 120 UTF-8 bytes, and individual names
-shorter than 64 UTF-8 bytes in the file manager. Image caches also count toward the
-6000-file limit, and their hidden paths must fit within 119 bytes. The importer checks these limits.
+Firmware 0.5.151 removes the fixed 6000-entry limit. Vault metadata grows as needed
+and stores names compactly; available handheld RAM and SD space remain practical
+limits. The importer no longer rejects large folders by entry count. Install 0.5.151
+or later before importing more than 6000 entries (originals and caches combined).
+Paths must be shorter than 120 UTF-8 bytes, individual names shorter than 64 UTF-8
+bytes in the file manager, and hidden cache paths must fit within 119 bytes.
+The importer checks these filename limits.
 Files larger than the handheld's approximately 2 GB file offset limit are refused.
 
 If an import is forcibly stopped or the computer loses power, some new encrypted files
@@ -55,3 +59,8 @@ Unicode paths, replacement, wrong passwords, damaged indexes, and failed imports
 ```sh
 python3 -m unittest discover -s tools -p test_vault_import.py -v
 ```
+
+Slideshow in Vault: open a picture and press 1–9 for that many seconds per slide.
+Space pauses/resumes in Vault; 0 stops. T then a number then S or M sets a custom
+interval in seconds or minutes. S restarts with the saved interval. Pictures loop
+within the current folder. Leaving the picture stops the slideshow.

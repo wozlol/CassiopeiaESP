@@ -10,10 +10,12 @@ void vault_set_dir(const char *dir);   // for tests
 bool vault_exists(void);
 bool vault_create(const char *password);   // erases anything that was there and starts a new vault with this password, unlocked
 bool vault_unlock(const char *password);   // false for a wrong password, and for no vault
+const char *vault_last_error(void);        // specific memory error, or NULL for the ordinary password/card error
 void vault_lock(void);
 bool vault_unlocked(void);
 int vault_count(void);
 const char *vault_name(int i);
+bool vault_copy_name(int i, char *out, size_t cap);   // copies a name while metadata is locked
 uint64_t vault_file_size(int i);
 int vault_find(const char *name);   // a file by its whole name, folders are part of the name like a/b/c.jpg
 typedef struct vf vf_t;
