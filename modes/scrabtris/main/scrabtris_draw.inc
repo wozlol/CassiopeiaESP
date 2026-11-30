@@ -33,7 +33,6 @@
 
 static uint16_t blk[NHUE][CELL * CELL];
 static uint8_t blk_a[CELL * CELL];
-static uint16_t *bg_cache;
 
 static void blocks_init(void) {
     for (int r = 0; r < CELL; r++) for (int c = 0; c < CELL; c++) {
@@ -162,117 +161,6 @@ static void add_glow(int cx, int cy, int r, int g, int b, int amt /*0..256*/) {
 }
 
 static inline bool sky_at(int x, int y) { return x >= 0 && x < SW && y >= 0 && y < SH && scene_map[y * SW + x] == 0; }
-
-// ---------- the scenery, drawn into the cache one band at a time. No fireflies, weather or shooting stars here, those move too fast for a cache.
-static void draw_bg_band(float t) {
-    for (int y = band_y0; y < band_y1; y++) {
-        uint16_t *row = &PIX(0, y);
-        const uint8_t *m = &scene_map[y * SW];
-        const uint16_t *sk = skyrow[y];
-        for (int x = 0; x < SW; x++) row[x] = m[x] ? lut[m[x] & 63] : sk[x & 3];
-    }
-    if (star_vis > 0.02f) {
-        for (int i = 0; i < NSTARS; i++) {
-            int sy = (int)stars[i].y;
-            if (sy < band_y0 - 1 || sy > band_y1) continue;
-            int sx = (int)stars[i].x;
-            float tw = 0.62f + 0.38f * sinf(t * stars[i].sp + stars[i].ph);
-            int v = (int)(stars[i].b * tw * star_vis);
-            if (v < 6) continue;
-            int r = v, g = v, b = v;
-            if (stars[i].tint == 1) { r = v * 9 / 10; b = v; } else if (stars[i].tint == 2) { b = v * 8 / 10; g = v * 95 / 100; }
-            if (sy >= band_y0 && sy < band_y1 && sky_at(sx, sy)) PIX(sx, sy) = add565(PIX(sx, sy), r, g, b);
-            if (stars[i].b > 200) {
-                static const int8_t N[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-                for (int k = 0; k < 4; k++) {
-                    int xx = sx + N[k][0], yy = sy + N[k][1];
-                    if (yy >= band_y0 && yy < band_y1 && sky_at(xx, yy)) PIX(xx, yy) = add565(PIX(xx, yy), r / 3, g / 3, b / 3);
-                }
-            }
-        }
-    }
-    if (aurora_on && star_vis > 0.55f && band_y0 < 180) {
-        float vis = (star_vis - 0.55f) * 2.2f;
-        for (int x = 0; x < SW; x++) {
-            float c = aur_c[x], kk = aur_k[x] * vis * 62;
-            if (kk < 2) continue;
-            for (int y = band_y0; y < band_y1; y++) {
-                float dy = (y - c) * (1.0f / 26.0f);
-                float d2 = dy * dy;
-                float k = 1.0f / (1.0f + d2 * d2);
-                if (dy < 0) k *= 0.6f + 0.4f * clampf(1 + dy / 2.2f, 0, 1);
-                int v = (int)(k * kk);
-                if (v < 2 || !sky_at(x, y)) continue;
-                float h = aur_hue + (y - c) * 0.004f;
-                int r = (int)(v * (0.25f + 0.7f * (h > 0.55f ? 1 : 0.2f))), g = v, b = (int)(v * (0.5f + 0.5f * h));
-                PIX(x, y) = add565(PIX(x, y), r, g, b);
-            }
-        }
-    }
-    if (moon_vis > 0.02f) {
-        int R = moon_R, N = 2 * R + 1, H = (int)(R * 2.3f);
-        for (int y = band_y0; y < band_y1; y++) {
-            int dy = y - moon_cy;
-            if (dy < -H || dy > H) continue;
-            for (int x = moon_cx - H; x <= moon_cx + H; x++) {
-                if (x < 0 || x >= SW) continue;
-                int dx = x - moon_cx;
-                float d = sqrtf((float)(dx * dx + dy * dy));
-                if (d > H) continue;
-                int v = 0;
-                if (d >= R) { float q = (d - R) / (float)(H - R); v = (int)(34 * moon_vis * (1 - q) * (1 - q)); }
-                if (d <= R && abs(dx) <= R && abs(dy) <= R) {
-                    int a = moon_spr[(dy + R) * N + (dx + R)];
-                    if (a && sky_at(x, y)) {
-                        int al = (int)(a * moon_vis) >> 3;
-                        PIX(x, y) = blend565(add565(PIX(x, y), 18, 20, 24), rgb(244, 238, 216), al > 32 ? 32 : al);
-                    }
-                    continue;
-                }
-                if (v > 1 && sky_at(x, y)) PIX(x, y) = add565(PIX(x, y), v * 5 / 6, v * 5 / 6, v);
-            }
-        }
-    }
-    for (int i = 0; i < ncloud; i++) {
-        int cy = (int)clouds[i].y;
-        if (cy + 60 < band_y0 || cy - 60 >= band_y1) continue;
-        int x0 = (int)clouds[i].x - 100, x1 = (int)clouds[i].x + 100;
-        if (x0 < 0) x0 = 0;
-        if (x1 > SW) x1 = SW;
-        float lr = sk_hor[0] * 0.6f + 40, lg = sk_hor[1] * 0.6f + 40, lb = sk_hor[2] * 0.6f + 48;
-        uint16_t cc = rgb((int)lr, (int)lg, (int)lb);
-        for (int y = band_y0; y < band_y1; y++) {
-            if (y < cy - 40 || y > cy + 40) continue;
-            for (int x = x0; x < x1; x++) {
-                float a = 0;
-                for (int j = 0; j < 4; j++) {
-                    float dx = (x - clouds[i].x - clouds[i].ox[j]) / clouds[i].rx[j], dy = (y - cy - clouds[i].oy[j]) / clouds[i].ry[j];
-                    float d2 = dx * dx + dy * dy;
-                    if (d2 < 1) a += (1 - d2) * (1 - d2);
-                }
-                if (a < 0.03f || !sky_at(x, y)) continue;
-                int al = (int)(clampf(a, 0, 1) * clouds[i].dens * 32 * (0.4f + 0.6f * sk_amb));
-                if (al) PIX(x, y) = blend565(PIX(x, y), cc, al);
-            }
-        }
-    }
-    if (water_y < SH && moon_vis > 0.1f) {   // the moon on the water
-        for (int y = band_y0 > water_y ? band_y0 : water_y; y < band_y1; y++) {
-            float dd = (float)(y - water_y);
-            float cx = moon_cx + 2.5f * sinf(y * 0.7f + t * 1.1f);
-            float hw = 3 + dd * 0.22f + moon_R * 0.25f;
-            float fade = moon_vis * (1 - dd / (SH - water_y)) * 0.8f;
-            float rip = 0.45f + 0.55f * sinf(y * 1.9f + t * 1.6f + sinf(y * 0.3f) * 4);
-            if (rip < 0.25f) continue;
-            for (int x = (int)(cx - hw); x <= (int)(cx + hw); x++) {
-                if (x < 0 || x >= SW) continue;
-                float q = 1 - fabsf(x - cx) / hw;
-                int v = (int)(90 * fade * q * rip);
-                if (v > 2) PIX(x, y) = add565(PIX(x, y), v, v, v * 9 / 10);
-            }
-        }
-    }
-}
 
 // ---------- things that move over the scenery, drawn fresh each frame
 static int flies_shown(void) { return quality == 0 ? nfly : quality == 1 ? (nfly > 1 ? 1 : nfly) : 0; }
@@ -633,13 +521,12 @@ static bool r_overflow, force_full = true;
 #define TW 32
 #define NT ((SW + TW - 1) / TW)
 static int16_t span_x0[NBANDS][NT], span_x1[NBANDS][NT];   // for each band and 32 pixel tile, the columns that must be sent
-static int bg_next_band;
 static uint32_t last_hud_sig;
 static int last_state = -1, last_menu_sig;
 static uint16_t *sendbuf;
 static int last_panels[8] = {-1};
 static float last_fade = 1.0f, qfade = 1.0f;   // the fade moves in eighth steps so a screen is not sent for every tiny change
-static int last_quality, bg_tick;
+static int last_quality;
 static void emit_rect(int x, int y, int w, int h, uint16_t *buf);
 
 static void spans_clear(void) {
@@ -675,10 +562,11 @@ static void draw_all(float t) {
 static void compose_span(int b, int x0, int x1, float t, uint16_t *out) {   // out is a packed rectangle, or NULL to leave the result in the band
     band_y0 = b * BH; band_y1 = band_y0 + BH;
     clip_x0 = x0; clip_x1 = x1;
-    for (int y = band_y0; y < band_y1; y++) memcpy(&PIX(x0, y), &bg_cache[y * SW + x0], (size_t)(x1 - x0) * 2);
-    if (qfade < 0.999f) {   // the light goes down and comes back when a new land begins
-        int a = (int)(qfade * 32);
-        for (int y = band_y0; y < band_y1; y++) for (int x = x0; x < x1; x++) PIX(x, y) = blend565(0, PIX(x, y), a);
+    for (int y = band_y0; y < band_y1; y++) {   // the scenery: each pixel is a color number, the palette says what it looks like now
+        const uint8_t *ip = &bg_idx[y * SW + x0];
+        uint16_t *dst = &PIX(x0, y);
+        int dy = (y & 3) << 2, n = x1 - x0;
+        for (int i = 0; i < n; i++) dst[i] = pal_c[ip[i]][dy | ((x0 + i) & 3)];
     }
     draw_all(t);
     if (out) for (int y = 0; y < BH; y++) {
@@ -687,22 +575,43 @@ static void compose_span(int b, int x0, int x1, float t, uint16_t *out) {   // o
         for (int x = 0; x < x1 - x0; x++) dst[x] = __builtin_bswap16(src[x]);
     }
 }
-static bool bg_refresh_band(int b, float t, int *cx0, int *cx1) {   // true when the band looks different now, and which columns differ
-    band_y0 = b * BH; band_y1 = band_y0 + BH;
-    clip_x0 = 0; clip_x1 = SW;
-    draw_bg_band(t);
-    int lo = SW, hi = -1;
-    uint16_t *old = &bg_cache[band_y0 * SW];
-    for (int y = 0; y < BH; y++) {
-        const uint16_t *a = old + y * SW, *n = bb + y * SW;
-        int x = 0;
-        while (x < SW && a[x] == n[x]) x++;
-        if (x < SW) { if (x < lo) lo = x; int e = SW - 1; while (e > x && a[e] == n[e]) e--; if (e > hi) hi = e; }
+// The screen follows the palette a little at a time, so no frame has to send everything. The sky goes a few rows per frame, the hills now and then,
+// the stars twinkle in groups, the moon, clouds and aurora slowly. Only the tiles that hold a changed number are sent.
+static uint8_t chg_bits[32];
+static int ptick, sky_rr;
+static bool commit_range(int a, int b) {
+    bool any = false;
+    for (int i = a; i < b; i++) if (memcmp(pal_c[i], pal_n[i], sizeof pal_c[i]) != 0) { memcpy(pal_c[i], pal_n[i], sizeof pal_c[i]); chg_bits[i >> 3] |= (uint8_t)(1 << (i & 7)); any = true; }
+    return any;
+}
+static void palette_step(bool commit_all, float t) {
+    memset(chg_bits, 0, sizeof chg_bits);
+    if (commit_all) { pal_compute(t); commit_range(0, 256); return; }
+    if (frame_ms_ema >= 30.0f) return;   // a slow frame, the colors wait
+    ptick++;
+    if (ptick % 3 == 0 || ptick == 1) pal_compute(t);   // the light is worked out every third frame, the screen only follows it slowly anyway
+    static const int NB[4] = {4, 2, 1, 1}, TE[4] = {45, 90, 180, 360};
+    int nb = NB[quality], a = IDX_SKY + sky_rr, b = a + nb > IDX_SKY + 63 ? IDX_SKY + 63 : a + nb;
+    commit_range(a, b);
+    sky_rr += nb; if (sky_rr >= 63) sky_rr = 0;
+    if (ptick % TE[quality] == 0) commit_range(8, 64);
+    if (quality < 2 && ptick % 3 == 0) {   // one group of stars twinkles, only their own few pixels are sent
+        int g = (ptick / 3) & 3;
+        bool ch = false;
+        for (int bk = 0; bk < 4; bk++) { int c0 = bk * 4 + g; ch |= commit_range(IDX_STAR + c0, IDX_STAR + c0 + 1); ch |= commit_range(IDX_STAR + 16 + c0, IDX_STAR + 16 + c0 + 1); }
+        if (ch) for (int i = g; i < NSTARS; i += 4) add_span((int)stars[i].x - 1, (int)stars[i].y - 1, (int)stars[i].x + 2, (int)stars[i].y + 2);
     }
-    if (hi < 0) return false;
-    memcpy(old, bb, (size_t)SW * BH * 2);
-    *cx0 = lo; *cx1 = hi + 1;
-    return true;
+    if (ptick % 40 == 5) commit_range(IDX_MOON, IDX_MOON + 24);
+    if (ptick % 40 == 20) commit_range(IDX_CLOUD, IDX_CLOUD + 40);
+    if (aurora_on && quality < 2 && ptick % 24 == 12) commit_range(IDX_AUR, 256);
+}
+static void palette_tiles(void) {   // mark every tile that holds a number whose color just changed
+    for (int b = 0; b < NBANDS; b++) for (int t = 0; t < BG_NT; t++) {
+        const uint8_t *tb = tile_bits[b][t];
+        bool hit = false;
+        for (int k = 0; k < 32 && !hit; k++) hit = (tb[k] & chg_bits[k]) != 0;
+        if (hit) add_span(t * 32, b * BH, t * 32 + 32, b * BH + BH);
+    }
 }
 
 static void part_rects(void) {
@@ -750,7 +659,8 @@ static void board_rects(void) {
 static void render_frame(float t_anim) {
     float t = t_anim;
     F_S = a11_font_get(0, false); F_M = a11_font_get(1, true); F_L = a11_font_get(5, true);
-    scene_prepare(t);
+    qfade = scene_fade >= 0.999f ? 1.0f : floorf(scene_fade * 8.0f) / 8.0f;
+    pfade = qfade;
     spans_clear();
     uint32_t hud = (uint32_t)level * 31u + (uint32_t)score * 7u + (uint32_t)lines_total * 131u + (uint32_t)words_total * 17u + (uint32_t)hiscore * 3u + (uint32_t)bw;
     for (const char *c = S.scene_name; *c; c++) hud = hud * 31u + (uint32_t)*c;
@@ -758,22 +668,15 @@ static void render_frame(float t_anim) {
     for (int n = 0; n < 3; n++) hud = hud * 33u + nextq[n].shape * 5u + nextq[n].rot * 3u + nextq[n].hue + nextq[n].letters[0] * 7u + nextq[n].letters[1] * 11u + nextq[n].letters[2] * 13u + nextq[n].bomb;
     int msig = state == ST_MENU || state == ST_TITLE ? menu_sel * 1000 + 100000 * (menu_from + 1) : 0;
     for (int i = 0; i < NOPT; i++) msig = msig * 7 + S.optv[i];
-    qfade = scene_fade >= 0.999f ? 1.0f : floorf(scene_fade * 8.0f) / 8.0f;
-    bool full = force_full || r_overflow || state != last_state || msig != last_menu_sig || bg_all_dirty || qfade != last_fade || quality != last_quality;
+    bool fade_changed = qfade != last_fade;
+    bool full = force_full || r_overflow || state != last_state || msig != last_menu_sig || bg_all_dirty || fade_changed || quality != last_quality;
     last_fade = qfade; last_quality = quality;
     if (state == ST_OVER && over_t < 6) full = true;   // the end screen fades in and its prompt breathes
-    // the scenery, a couple of bands per frame
-    int cx0, cx1;
-    if (bg_all_dirty || force_full) { for (int b = 0; b < NBANDS; b++) bg_refresh_band(b, t, &cx0, &cx1); bg_all_dirty = false; full = true; }
-    else {   // one band now and then, less often as the play gets busier, so the scenery never takes time from the keys
-        static const int EVERY[4] = {4, 8, 16, 32};
-        if (++bg_tick >= EVERY[quality] && frame_ms_ema < 30.0f) {
-            bg_tick = 0;
-            if (bg_refresh_band(bg_next_band, t, &cx0, &cx1)) add_span(cx0, bg_next_band * BH, cx1, bg_next_band * BH + BH);
-            bg_next_band = (bg_next_band + 1) % NBANDS;
-        }
-    }
-    if (full) add_span(0, 0, SW, SH);
+    // the scenery: the palette moves, the screen follows
+    bool all = bg_all_dirty || force_full || fade_changed;
+    palette_step(all, t);
+    if (all) { bg_all_dirty = false; full = true; }
+    if (full) add_span(0, 0, SW, SH); else palette_tiles();
     for (int i = 0; i < nprev; i++) add_span(prev_r[i].x0, prev_r[i].y0, prev_r[i].x1, prev_r[i].y1);
     ncur = 0; r_overflow = false;
     part_rects();

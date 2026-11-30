@@ -65,12 +65,12 @@ void app_main(void) {
     display_set_backlight(BRIGHT[bright_idx]);
     scene_map = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!scene_map) scene_map = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_8BIT);
-    bg_cache = heap_caps_malloc((size_t)SW * SH * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!bg_cache) bg_cache = heap_caps_malloc((size_t)SW * SH * 2, MALLOC_CAP_8BIT);
+    bg_idx = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!bg_idx) bg_idx = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_8BIT);
     bb = heap_caps_malloc((size_t)SW * BH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     sendbuf = heap_caps_malloc((size_t)SW * BH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     gmx = xSemaphoreCreateMutex();
-    if (!scene_map || !bg_cache || !bb || !sendbuf || !gmx) { ESP_LOGE(TAG, "no memory for the picture"); launcher_guard_go_loader(); return; }
+    if (!scene_map || !bg_idx || !bb || !sendbuf || !gmx) { ESP_LOGE(TAG, "no memory for the picture"); launcher_guard_go_loader(); return; }
     shapes_init();
     glow_init();
     blocks_init();
@@ -81,7 +81,7 @@ void app_main(void) {
     hiscore = settings_get("df_hi", 0);
     layout();
     moon_phase = frand();
-    gen_scene(rnd32());
+    gen_scene(srnd32());
     new_day_time();
     flies_reset();
     display_raw(true);
@@ -105,6 +105,7 @@ void app_main(void) {
         sim_effects(dt);
         snap_take();
         UNLOCK();
+        scene_regen_step();
         render_frame(anim_t);
         frames++;
         int64_t end = esp_timer_get_time();
@@ -161,6 +162,8 @@ static void bot_place(void) {
     }
     cur.rot = (uint8_t)br; cur.px = (int8_t)bxp; cur.py = (int8_t)bgy; lock_t = 10;
 }
+#include <time.h>
+static double render_us; static long render_n;
 static float tsim;
 static int mismatches;
 static long steady_bytes, steady_frames, wide_frames;
@@ -173,9 +176,10 @@ static void step_frame(bool bot, bool check, const char *dir, const char *snap) 
     }
     tsim += 0.03f;
     sim_effects(0.03f);
+    scene_regen_step();
     snap_take();
     long before = host_bytes;
-    render_frame(tsim);
+    { struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a); render_frame(tsim); clock_gettime(CLOCK_MONOTONIC, &b); if (state == ST_PLAY && scene_state == 0) { render_us += (b.tv_sec - a.tv_sec) * 1e6 + (b.tv_nsec - a.tv_nsec) / 1e3; render_n++; } }
     if (state == ST_PLAY && scene_state == 0 && check) { steady_bytes += host_bytes - before; steady_frames++; if (host_bytes - before > 200000) wide_frames++; }
     if (check) {   // draw every band whole from the same copy and compare with what the partial sends produced
         for (int b = 0; b < NBANDS; b++) {
@@ -200,9 +204,10 @@ int main(int argc, char **argv) {
     dict_init(wd);
     bw_next = bw = argc > 3 ? atoi(argv[3]) : 4;
     rng ^= argc > 4 ? (uint32_t)atoi(argv[4]) * 2654435761u : 1;
+    srng ^= argc > 4 ? (uint32_t)atoi(argv[4]) * 40503u : 1;
     int total = argc > 5 ? atoi(argv[5]) : 1500;
     host_panel = calloc((size_t)SW * SH, 2); host_ref = calloc((size_t)SW * SH, 2);
-    scene_map = malloc((size_t)SW * SH); bg_cache = malloc((size_t)SW * SH * 2);
+    scene_map = malloc((size_t)SW * SH); bg_idx = malloc((size_t)SW * SH);
     bb = malloc((size_t)SW * BH * 2); sendbuf = malloc((size_t)SW * BH * 2);
     shapes_init(); glow_init(); blocks_init();
     printf("shapes %d (1:%d 2:%d 3:%d 4:%d 5:%d 6:%d)\n", nshapes, nby[1], nby[2], nby[3], nby[4], nby[5], nby[6]);
@@ -262,6 +267,7 @@ int main(int argc, char **argv) {
         if (phase == PH_FLASH && phase_t > 0.3f && phase_t < 0.4f && flashshots < 2) { char nm[32]; snprintf(nm, sizeof nm, "flash%d", flashshots++); save_ppm(argv[2], nm, host_panel); }
         if (f % 300 == 299) { char nm[32]; snprintf(nm, sizeof nm, "play%02d", shot++); save_ppm(argv[2], nm, host_panel); }
     }
+    printf("render_frame averages %.0f us over %ld steady frames\n", render_us / (render_n ? render_n : 1), render_n);
     printf("steady play: %.1f KB a frame over %ld frames (%ld frames over 200 KB)\n", steady_bytes / 1024.0 / (steady_frames ? steady_frames : 1), steady_frames, wide_frames);
     printf("play: %d frames, %.1f KB sent a frame (a whole screen is 300 KB), mismatches %d, level %d score %ld lines %d words %d\n", total, (host_bytes - bytes0) / 1024.0 / total, mismatches, level, (long)score, lines_total, words_total);
     // a gallery of the climates and seasons
@@ -271,7 +277,6 @@ int main(int argc, char **argv) {
         dbg_biome = g; dbg_season = g % 4;
         gen_scene((uint32_t)(g * 7919 + 13));
         hours = HRS[g]; scene_fade = 1; scene_state = 0; level = 1; lvl_t = 0;
-        moon_u = 0.3f + 0.05f * g;
         force_full = true;
         for (int i = 0; i < 10; i++) step_frame(false, false, argv[2], NULL);
         char nm[32]; snprintf(nm, sizeof nm, "land%d", g);

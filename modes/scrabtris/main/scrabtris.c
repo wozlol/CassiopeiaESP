@@ -107,6 +107,13 @@ static float fbm(float x, int oct, float gain, uint32_t seed, bool ridged) {
     return s / n;
 }
 
+// The scenery has its own random numbers, so a new land can be made while the rules keep running.
+static uint32_t srng = 88172645u;
+static inline uint32_t srnd32(void) { srng ^= srng << 13; srng ^= srng >> 17; srng ^= srng << 5; return srng; }
+static inline float sfrand(void) { return (srnd32() & 0xFFFFFF) / 16777216.0f; }
+static inline float sfrange(float a, float b) { return a + (b - a) * sfrand(); }
+static inline int sirange(int a, int b) { return a + (int)(srnd32() % (uint32_t)(b - a + 1)); }
+
 // ---------- pixels
 static inline uint16_t rgb(int r, int g, int b) {
     r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
@@ -403,6 +410,7 @@ static float tint[3];
 static int fly_variant, nfly;
 static char scene_name[32];
 static float moon_phase, moon_u;
+static int moon_cx, moon_cy;            // where the moon hangs, fixed for a land
 static int moon_R;
 static uint8_t moon_spr[57 * 57];
 static struct { float x, y, b, ph, sp; uint8_t tint; } stars[NSTARS];
@@ -459,7 +467,7 @@ static void draw_decid(int x, int yb, int h, int v) {
     mdisc(x - h / 5, yb - h * 5 / 10, h / 5 + 1, v);
 }
 static void draw_palm(int x, int yb, int h, int v) {
-    int lean = (irange(0, 1) ? 1 : -1) * (h / 3);
+    int lean = (sirange(0, 1) ? 1 : -1) * (h / 3);
     int tx = x, ty = yb;
     for (int i = 0; i <= 10; i++) {
         float t = i / 10.0f;
@@ -480,7 +488,7 @@ static void draw_palm(int x, int yb, int h, int v) {
     }
 }
 static void draw_acacia(int x, int yb, int h, int v) {
-    int lean = irange(-2, 2);
+    int lean = sirange(-2, 2);
     mline(x, yb + 2, x + lean, yb - h * 6 / 10, v);
     mline(x + 1, yb + 2, x + lean + 1, yb - h * 6 / 10, v);
     int cy = yb - h * 6 / 10, rx = h * 6 / 10 + 2, ry = h / 6 + 1;
@@ -520,6 +528,97 @@ static void gen_moon(void) {
     }
 }
 
+// ---------- the scenery as a picture of color numbers, like an old game. Each pixel holds a number, and a palette says what color that number is
+// right now. Time of day, twinkling, the moon fading and the aurora shimmering are all palette changes, so nothing has to be drawn again.
+#define IDX_SKY 64        // 64 to 126, one number for each 4 rows of the sky gradient
+#define IDX_STAR 128      // 128 to 143 star classes, 144 to 159 the dim arms of a bright star
+#define IDX_MOON 160      // 161 to 175 the moon disc, 177 to 183 its halo
+#define IDX_CLOUD 184     // 184 plus 8 for each cloud plus a level 1 to 7
+#define IDX_AUR 224       // 224 plus 2 for each level 1 to 15 plus 0 or 1
+#define IDX_STREAK 58     // 59 to 63 the moon's light on the water
+#define BG_NT 15          // tiles 32 pixels wide
+static uint8_t *bg_idx;                                  // the picture of numbers, SW by SH
+static uint8_t tile_bits[SH / 16][BG_NT][32];            // which numbers each 32 by 16 tile holds, not counting stars
+static inline bool is_sky(int x, int y) { return x >= 0 && x < SW && y >= 0 && y < SH && scene_map[y * SW + x] == 0; }
+static inline void put_idx(int x, int y, int v) { if (is_sky(x, y)) bg_idx[y * SW + x] = (uint8_t)v; }
+
+static void bake_bg(void) {
+    for (int y = 0; y < SH; y++) {
+        const uint8_t *m = &scene_map[y * SW];
+        uint8_t *o = &bg_idx[y * SW];
+        uint8_t sk = (uint8_t)(IDX_SKY + (y < 252 ? y : 251) / 4);
+        for (int x = 0; x < SW; x++) o[x] = m[x] ? m[x] : sk;
+    }
+    for (int i = 0; i < NSTARS; i++) {   // stars: the number says how bright, and which of four groups twinkles together
+        int bucket = stars[i].b < 100 ? 0 : stars[i].b < 150 ? 1 : stars[i].b < 200 ? 2 : 3, cls = bucket * 4 + (i & 3);
+        int sx = (int)stars[i].x, sy = (int)stars[i].y;
+        put_idx(sx, sy, IDX_STAR + cls);
+        if (stars[i].b > 200) { put_idx(sx + 1, sy, IDX_STAR + 16 + cls); put_idx(sx - 1, sy, IDX_STAR + 16 + cls); put_idx(sx, sy + 1, IDX_STAR + 16 + cls); put_idx(sx, sy - 1, IDX_STAR + 16 + cls); }
+    }
+    if (aurora_on) {   // curtains of light, 15 levels, two shimmer phases side by side
+        for (int x = 0; x < SW; x++) {
+            float cc = 70 + 28 * sinf(x * 0.011f + aur_ph * 0.13f) + 14 * sinf(x * 0.031f - aur_ph * 0.21f);
+            float kk = (0.55f + 0.45f * sinf(x * 0.27f + aur_ph * 0.5f + sinf(x * 0.05f) * 3)) * (0.6f + 0.4f * sinf(x * 0.017f + aur_ph * 0.07f + 2));
+            for (int y = (int)cc - 50; y < (int)cc + 50; y++) {
+                float dy = (y - cc) * (1.0f / 26.0f), d2 = dy * dy, k = 1.0f / (1.0f + d2 * d2);
+                if (dy < 0) k *= 0.6f + 0.4f * clampf(1 + dy / 2.2f, 0, 1);
+                int lvl = (int)(k * kk * 15.99f);
+                if (lvl > 0) put_idx(x, y, IDX_AUR + lvl * 2 + ((x >> 3) & 1));
+            }
+        }
+    }
+    {   // the moon: disc, then a soft halo
+        int R = moon_R, N = 2 * R + 1, H = (int)(R * 2.3f);
+        for (int dy = -H; dy <= H; dy++) for (int dx = -H; dx <= H; dx++) {
+            float d = sqrtf((float)(dx * dx + dy * dy));
+            if (d > H) continue;
+            if (d <= R && abs(dx) <= R && abs(dy) <= R) {
+                int lvl = moon_spr[(dy + R) * N + (dx + R)] >> 4;
+                if (lvl > 0) put_idx(moon_cx + dx, moon_cy + dy, IDX_MOON + lvl);
+            } else if (d > R) {
+                float q = (d - R) / (float)(H - R);
+                int lvl = (int)((1 - q) * (1 - q) * 7.99f);
+                if (lvl > 0) put_idx(moon_cx + dx, moon_cy + dy, IDX_MOON + 16 + lvl);
+            }
+        }
+    }
+    for (int i = 0; i < ncloud; i++) {   // clouds, 7 levels of thickness each
+        int cy = (int)clouds[i].y;
+        for (int y = cy - 40; y <= cy + 40; y++) for (int x = (int)clouds[i].x - 100; x < (int)clouds[i].x + 100; x++) {
+            if (!is_sky(x, y)) continue;
+            float a = 0;
+            for (int j = 0; j < 4; j++) {
+                float dx = (x - clouds[i].x - clouds[i].ox[j]) / clouds[i].rx[j], dy = (y - cy - clouds[i].oy[j]) / clouds[i].ry[j];
+                float d2 = dx * dx + dy * dy;
+                if (d2 < 1) a += (1 - d2) * (1 - d2);
+            }
+            int lvl = (int)(clampf(a, 0, 1) * 7.99f);
+            if (lvl > 0) bg_idx[y * SW + x] = (uint8_t)(IDX_CLOUD + i * 8 + lvl);
+        }
+    }
+    if (water_y < SH) {   // the moon's light on the water, a ragged column
+        for (int y = water_y; y < SH; y++) {
+            float dd = (float)(y - water_y), cx = moon_cx + 2.5f * sinf(y * 0.7f);
+            float hw = 3 + dd * 0.22f + moon_R * 0.25f, fade = (1 - dd / (SH - water_y)) * 0.8f;
+            float rip = 0.45f + 0.55f * sinf(y * 1.9f + sinf(y * 0.3f) * 4);
+            if (rip < 0.25f) continue;
+            for (int x = (int)(cx - hw); x <= (int)(cx + hw); x++) {
+                if (x < 0 || x >= SW) continue;
+                uint8_t m = scene_map[y * SW + x];
+                if (m < 48 || m > 55) continue;
+                int lvl = (int)((1 - fabsf(x - cx) / hw) * rip * fade * 5.99f);
+                if (lvl > 0) bg_idx[y * SW + x] = (uint8_t)(IDX_STREAK + lvl);
+            }
+        }
+    }
+    memset(tile_bits, 0, sizeof tile_bits);   // which numbers are in each tile, so a palette change only sends the tiles it touches
+    for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) {
+        int v = bg_idx[y * SW + x];
+        if (v >= IDX_STAR && v < IDX_STAR + 32) continue;
+        tile_bits[y / 16][x / 32][v >> 3] |= (uint8_t)(1 << (v & 7));
+    }
+}
+
 // The climates. Each one is a way to build the hills, what grows on them and what the water does.
 typedef struct { const char *name; int nl; float far_amp, near_amp, far_f, near_f; int oct, ridged_to, steps, water, tree, tstep, cabin, snow; float tint[3]; } Biome;
 static const Biome BIOMES[10] = {
@@ -548,34 +647,35 @@ static void plant(int type, int x, int yb, int h, int v) {
 static int dbg_biome = -1, dbg_season = -1;   // the computer test can ask for a climate and a season
 static void gen_scene(uint32_t seed) {
     scene_seed = (int)seed;
-    rng ^= seed * 2654435761u;
+    srng ^= seed * 2654435761u;
+    if (!srng) srng = 1;
     static const int BW[10] = {12, 12, 9, 9, 12, 12, 9, 9, 8, 8};
-    int t = irange(0, 99), bi = 0;
+    int t = sirange(0, 99), bi = 0;
     for (; bi < 9; bi++) { t -= BW[bi]; if (t < 0) break; }
     biome = dbg_biome >= 0 ? dbg_biome : bi;
-    season = irange(0, 3);
+    season = sirange(0, 3);
     if (dbg_season >= 0) season = dbg_season;
     const Biome *B = &BIOMES[biome];
     nlayer = B->nl;
-    aurora_on = irange(0, 99) < (biome == 6 || (season == 3 && biome != 2) ? 42 : 20);
-    ncloud = irange(0, 99) < 25 ? 0 : irange(2, NCLOUD);
-    fly_variant = season == 1 ? 1 : season == 2 ? 1 : irange(0, 2);
-    nfly = irange(0, NFLY);
-    for (int i = 0; i < 3; i++) tint[i] = B->tint[i] * frange(0.85f, 1.2f) * SEASON_TINT[season][i];
+    aurora_on = sirange(0, 99) < (biome == 6 || (season == 3 && biome != 2) ? 42 : 20);
+    ncloud = sirange(0, 99) < 25 ? 0 : sirange(2, NCLOUD);
+    fly_variant = season == 1 ? 1 : season == 2 ? 1 : sirange(0, 2);
+    nfly = sirange(0, NFLY);
+    for (int i = 0; i < 3; i++) tint[i] = B->tint[i] * sfrange(0.85f, 1.2f) * SEASON_TINT[season][i];
     snowcap_on = B->snow && (season == 3 || biome == 0 || biome == 9);
     rim_snow = season == 3 && biome != 2 && biome != 7;
     snprintf(scene_name, sizeof scene_name, "%s %s", SEASON_NAME[season], B->name);
     memset(scene_map, 0, (size_t)SW * SH);
-    float hz = frange(140, 170);
-    float nearoff = frange(70, 100);
-    water_y = B->water ? (int)(hz + frange(48, 70)) : SH + 1;
-    int cone_x = irange(150, 330);
+    float hz = sfrange(140, 170);
+    float nearoff = sfrange(70, 100);
+    water_y = B->water ? (int)(hz + sfrange(48, 70)) : SH + 1;
+    int cone_x = sirange(150, 330);
     for (int k = 0; k < nlayer; k++) {
         float d = nlayer > 1 ? (float)k / (nlayer - 1) : 1;   // 0 far, 1 near
         float base = B->water ? lerpf(hz, hz + 40, d) : lerpf(hz, hz + nearoff, d);
         float amp = lerpf(B->far_amp, B->near_amp, d), freq = lerpf(B->far_f, B->near_f, d);
         bool ridged = k < B->ridged_to;
-        float off = frange(0, 900);
+        float off = sfrange(0, 900);
         uint32_t ns = (uint32_t)(seed * 31 + k * 977);
         float peak_y = base - 50;
         for (int x = 0; x < SW; x++) {
@@ -611,23 +711,23 @@ static void gen_scene(uint32_t seed) {
             int top = ridge_top[k][cone_x];
             for (int x = cone_x - 5; x <= cone_x + 5; x++) for (int y = ridge_top[k][x]; y < ridge_top[k][x] + 3; y++) mset(x, y, 58);
             int lx = cone_x + 2;
-            for (int y = top; y < top + 26; y++) { lx += irange(0, 1); mset(lx, y, 58); mset(lx + 1, y, 58); }
+            for (int y = top; y < top + 26; y++) { lx += sirange(0, 1); mset(lx, y, 58); mset(lx + 1, y, 58); }
         }
         bool trees = B->tree != TR_NONE && (k >= nlayer - 2) && !(biome == 7 && k < nlayer - 1);
         if (trees) {
             int step = B->tstep;
-            for (int x = irange(0, step); x < SW; x += step + irange(0, step)) {
+            for (int x = sirange(0, step); x < SW; x += step + sirange(0, step)) {
                 int top = ridge_top[k][x];
                 if (B->water && top >= water_y - 3) continue;
-                int h = (int)(lerpf(12, 30, d) * frange(0.7f, 1.3f));
+                int h = (int)(lerpf(12, 30, d) * sfrange(0.7f, 1.3f));
                 if (B->tree == TR_PINE && biome == 5 && k == nlayer - 1) h += 8;
                 if (B->tree == TR_PINE && biome == 6) h = h * 6 / 10;
                 if (B->tree == TR_CACTUS) h = h * 7 / 10;
                 plant(B->tree, x, top + 2, h, (id << 3) | 3);
             }
         }
-        if (k == nlayer - 1 && B->cabin && irange(0, 99) < 32) {   // a small cabin with one lit window
-            int cx = irange(40, SW - 60);
+        if (k == nlayer - 1 && B->cabin && sirange(0, 99) < 32) {   // a small cabin with one lit window
+            int cx = sirange(40, SW - 60);
             if (ridge_top[k][cx] < water_y - 6) draw_cabin(cx, ridge_top[k][cx] + 2, (id << 3) | 3);
         }
     }
@@ -643,30 +743,32 @@ static void gen_scene(uint32_t seed) {
     }
     // stars
     for (int i = 0; i < NSTARS; i++) {
-        stars[i].x = frange(0, SW); stars[i].y = frange(0, 215);
-        float m = frand();
+        stars[i].x = sfrange(0, SW); stars[i].y = sfrange(0, 215);
+        float m = sfrand();
         stars[i].b = 55 + m * m * m * 200;
-        stars[i].ph = frange(0, 6.28f); stars[i].sp = frange(0.4f, 1.6f);
-        stars[i].tint = (uint8_t)irange(0, 2);
+        stars[i].ph = sfrange(0, 6.28f); stars[i].sp = sfrange(0.4f, 1.6f);
+        stars[i].tint = (uint8_t)sirange(0, 2);
     }
     // clouds
     for (int i = 0; i < ncloud; i++) {
-        clouds[i].x = frange(-60, SW); clouds[i].y = frange(30, 150); clouds[i].sp = frange(1.5f, 5.0f);
-        float sc = frange(0.7f, 1.5f);
+        clouds[i].x = sfrange(-60, SW); clouds[i].y = sfrange(30, 150); clouds[i].sp = sfrange(1.5f, 5.0f);
+        float sc = sfrange(0.7f, 1.5f);
         for (int j = 0; j < 4; j++) {
-            clouds[i].ox[j] = (j - 1.5f) * 22 * sc + frange(-6, 6); clouds[i].oy[j] = frange(-4, 4);
-            clouds[i].rx[j] = frange(24, 40) * sc; clouds[i].ry[j] = frange(7, 13) * sc;
+            clouds[i].ox[j] = (j - 1.5f) * 22 * sc + sfrange(-6, 6); clouds[i].oy[j] = sfrange(-4, 4);
+            clouds[i].rx[j] = sfrange(24, 40) * sc; clouds[i].ry[j] = sfrange(7, 13) * sc;
         }
-        clouds[i].dens = frange(0.22f, 0.42f);
+        clouds[i].dens = sfrange(0.22f, 0.42f);
     }
-    aur_hue = frange(0, 1); aur_ph = frange(0, 20);
-    moon_R = irange(16, 27);
+    aur_hue = sfrange(0, 1); aur_ph = sfrange(0, 20);
+    moon_R = sirange(16, 27);
     moon_phase = fmodf(moon_phase + 0.1875f, 1.0f);
-    moon_u = frange(0.06f, 0.55f);
+    moon_u = sfrange(0.06f, 0.94f);
+    moon_cx = (int)(40 + moon_u * (SW - 80));
+    moon_cy = (int)(160 - sinf(PI_F * moon_u) * 112);
     gen_moon();
-    shoot_wait = frange(8, 25); shoot_t = 0;
+    shoot_wait = sfrange(8, 25); shoot_t = 0;
     // a little weather, never heavy: a few flakes, drops or leaves now and then
-    int w = irange(0, 99);
+    int w = sirange(0, 99);
     wx_kind = 0;
     if (biome != 2 && biome != 3) {
         if (season == 3) wx_kind = w < 70 ? 1 : 0;
@@ -674,23 +776,24 @@ static void gen_scene(uint32_t seed) {
         else if (season == 2) wx_kind = w < 55 ? 3 : w < 70 ? 2 : 0;
         else wx_kind = w < 20 ? 2 : 0;
     }
-    if (biome == 7 && wx_kind == 0 && irange(0, 99) < 30) wx_kind = 2;
-    wx_max = irange(3, 9);
+    if (biome == 7 && wx_kind == 0 && sirange(0, 99) < 30) wx_kind = 2;
+    wx_max = sirange(3, 9);
     memset(wx, 0, sizeof wx);
-    wx_on = false; wx_on_t = 0; wx_off_t = frange(4, 20); wx_timer = 1;
+    wx_on = false; wx_on_t = 0; wx_off_t = sfrange(4, 20); wx_timer = 1;
     // cloth for the frames, from the season
     static const uint8_t CB[4][3] = {{30, 40, 46}, {22, 38, 46}, {46, 32, 28}, {28, 34, 52}};
     static const uint8_t CA[4][3] = {{232, 160, 190}, {240, 200, 110}, {214, 120, 56}, {190, 215, 245}};
     static const uint8_t CC[4][3] = {{150, 210, 150}, {90, 200, 190}, {230, 180, 80}, {120, 150, 210}};
     for (int i = 0; i < 3; i++) { cloth_base[i] = CB[season][i]; cloth_a[i] = CA[season][i]; cloth_b[i] = CC[season][i]; }
-    fab_panel = irange(0, 6);
-    do fab_ribbon = irange(0, 6); while (fab_ribbon == fab_panel);
+    fab_panel = sirange(0, 6);
+    do fab_ribbon = sirange(0, 6); while (fab_ribbon == fab_panel);
+    bake_bg();
     bg_all_dirty = true;
 }
 
 static void new_day_time(void) {
     static const float START[] = {0.5f, 3.5f, 5.2f, 6.5f, 9.0f, 17.2f, 18.3f, 19.4f, 20.8f, 22.5f};
-    hours = START[irange(0, 9)] + frange(-0.4f, 0.4f);
+    hours = START[sirange(0, 9)] + sfrange(-0.4f, 0.4f);
     if (hours < 0) hours += 24;
 }
 
@@ -699,40 +802,35 @@ static const float FLYC[3][3][3] = {   // per variant, three colors that mix: wa
     {{255, 200, 90}, {255, 150, 80}, {255, 235, 150}},
     {{130, 255, 215}, {150, 205, 255}, {200, 150, 255}}};
 
-// ---------- the light in the scene each frame (the scenery cache is drawn with this)
-static uint16_t lut[64];                // map value to color, layers and water
-static uint16_t skyrow[SH][4];
-static float moon_vis, star_vis;
-static int moon_cx, moon_cy;
+// ---------- the palette: what every color number looks like right now
+static uint16_t pal_n[256][16];         // what the light says each number should look like (16 dither variants for the sky)
+static uint16_t pal_c[256][16];         // what is on the screen now. It follows pal_n a little at a time, see pal_commit
+static float moon_vis, star_vis, pfade = 1.0f;
+static void sky_rgb(int y, float *c) {   // the sky gradient at a row
+    float v = y / 250.0f;
+    for (int i = 0; i < 3; i++) c[i] = v < 0.5f ? lerpf(sk_top[i], sk_mid[i], v * 2) : lerpf(sk_mid[i], sk_hor[i], clampf((v - 0.5f) * 2, 0, 1));
+}
+static inline void pal_set(int i, float r, float g, float b) {
+    uint16_t v = rgb((int)(r * pfade), (int)(g * pfade), (int)(b * pfade));
+    for (int k = 0; k < 16; k++) pal_n[i][k] = v;
+}
 
-static void scene_prepare(float t) {
+static void pal_compute(float t) {
     sky_update();
     star_vis = sk_stars;
-    float arc = sinf(PI_F * clampf(moon_u, 0, 1));
-    moon_cx = (int)(40 + clampf(moon_u, 0, 1) * (SW - 80));
-    moon_cy = (int)(160 - arc * 112);
-    moon_vis = moon_u > 0 && moon_u < 1 ? sk_moon * smooth01(moon_u * 12) * smooth01((1 - moon_u) * 12) : 0;
-    for (int y = 0; y < SH; y++) {   // sky gradient, with a dither so the dark colors do not band
-        float v = y / 250.0f;
-        float c[3];
-        for (int i = 0; i < 3; i++) c[i] = v < 0.5f ? lerpf(sk_top[i], sk_mid[i], v * 2) : lerpf(sk_mid[i], sk_hor[i], clampf((v - 0.5f) * 2, 0, 1));
-        for (int x = 0; x < 4; x++) skyrow[y][x] = rgb_dither((int)c[0], (int)c[1], (int)c[2], BAYER[y & 3][x]);
-    }
-    float light = sk_amb;
-    for (int id = 1; id <= nlayer; id++) {
-        float d = nlayer > 1 ? 1.0f - (float)(id - 1) / (nlayer - 1) : 0;   // 1 far, 0 near
-        float haze = 0.16f + 0.55f * d;
+    moon_vis = sk_moon;
+    float light = sk_amb, c[3];
+    for (int id = 1; id <= nlayer; id++) {   // hills, hazier and lighter the further they are
+        float d = nlayer > 1 ? 1.0f - (float)(id - 1) / (nlayer - 1) : 0, haze = 0.16f + 0.55f * d;
         for (int s = 0; s < 8; s++) {
             float col[3];
             for (int i = 0; i < 3; i++) {
-                float base = tint[i] * (0.3f + 0.7f * d) * (0.6f + 0.8f * light);
-                float fog = sk_hor[i] * 0.78f;
-                float c = lerpf(base, fog, haze);
-                if (s < 2) { c += sk_hor[i] * 0.28f * (1 - s * 0.55f) * (1 - 0.6f * (1 - d)); if (rim_snow) c += 60 * light * (1 - s * 0.5f); }
-                else c *= 1.0f - 0.035f * (s - 2);
-                col[i] = c;
+                float base = tint[i] * (0.3f + 0.7f * d) * (0.6f + 0.8f * light), fog = sk_hor[i] * 0.78f, cc = lerpf(base, fog, haze);
+                if (s < 2) { cc += sk_hor[i] * 0.28f * (1 - s * 0.55f) * (1 - 0.6f * (1 - d)); if (rim_snow) cc += 60 * light * (1 - s * 0.5f); }
+                else cc *= 1.0f - 0.035f * (s - 2);
+                col[i] = cc;
             }
-            lut[(id << 3) | s] = rgb((int)col[0], (int)col[1], (int)col[2]);
+            pal_set((id << 3) | s, col[0], col[1], col[2]);
         }
     }
     for (int s = 0; s < 8; s++) {   // water, the first four are open water, the last four are where the land stands in it
@@ -742,16 +840,55 @@ static void scene_prepare(float t) {
             float refl = lerpf(tint[i] * 0.55f, tint[i] * 0.2f, clampf((s - 4) / 3.0f, 0, 1));
             col[i] = s < 4 ? open : lerpf(refl, open, 0.25f);
         }
-        lut[(6 << 3) | s] = rgb((int)col[0], (int)col[1], (int)col[2]);
+        pal_set((6 << 3) | s, col[0], col[1], col[2]);
     }
     float flick = 0.8f + 0.2f * sinf(t * 7.0f) * sinf(t * 2.3f + 1);
-    lut[56] = rgb((int)(255 * flick), (int)(196 * flick), (int)(104 * flick));
-    lut[57] = rgb((int)(40 + 170 * light + sk_hor[0] * 0.25f), (int)(46 + 170 * light + sk_hor[1] * 0.25f), (int)(66 + 160 * light + sk_hor[2] * 0.25f));
-    lut[58] = rgb((int)(230 + 25 * flick), (int)(90 + 40 * flick), 30);
-    if (aurora_on && star_vis > 0.55f) {
-        for (int x = 0; x < SW; x++) {
-            aur_c[x] = 70 + 28 * sinf(x * 0.011f + aur_ph * 0.13f) + 14 * sinf(x * 0.031f - aur_ph * 0.21f);
-            aur_k[x] = (0.55f + 0.45f * sinf(x * 0.27f + aur_ph * 0.5f + sinf(x * 0.05f) * 3)) * (0.6f + 0.4f * sinf(x * 0.017f + aur_ph * 0.07f + 2));
+    pal_set(56, 255 * flick, 196 * flick, 104 * flick);
+    pal_set(57, 40 + 170 * light + sk_hor[0] * 0.25f, 46 + 170 * light + sk_hor[1] * 0.25f, 66 + 160 * light + sk_hor[2] * 0.25f);
+    pal_set(58, 230 + 25 * flick, 90 + 40 * flick, 30);
+    for (int l = 1; l <= 5; l++) {   // the moon's light on the water
+        float w0 = sk_hor[0] * 0.62f, w1 = sk_hor[1] * 0.62f, w2 = sk_hor[2] * 0.62f, g = 90 * moon_vis * l / 5.0f * 0.8f;
+        pal_set(IDX_STREAK + l, w0 + g, w1 + g, w2 + g * 0.9f);
+    }
+    for (int b = 0; b < 63; b++) {   // the sky, with a dither so the dark colors do not band
+        sky_rgb(b * 4 + 2, c);
+        for (int k = 0; k < 16; k++) pal_n[IDX_SKY + b][k] = rgb_dither((int)(c[0] * pfade), (int)(c[1] * pfade), (int)(c[2] * pfade), BAYER[k >> 2][k & 3]);
+    }
+    float sc[3];
+    sky_rgb(110, sc);
+    static const float GSP[4] = {0.7f, 1.1f, 1.5f, 0.9f}, GPH[4] = {0.0f, 1.7f, 3.1f, 4.6f}, BR[4] = {80, 130, 190, 255};
+    for (int cls = 0; cls < 16; cls++) {   // stars twinkle by group
+        int g = cls & 3;
+        float v = BR[cls >> 2] * (0.62f + 0.38f * sinf(t * GSP[g] + GPH[g])) * star_vis;
+        pal_set(IDX_STAR + cls, sc[0] + v, sc[1] + v, sc[2] + v * 0.95f);
+        pal_set(IDX_STAR + 16 + cls, sc[0] + v / 3, sc[1] + v / 3, sc[2] + v / 3);
+    }
+    float mc[3];
+    sky_rgb(moon_cy, mc);
+    for (int l = 1; l <= 15; l++) {   // the moon fades into the day sky
+        float a = l / 15.0f * moon_vis;
+        pal_set(IDX_MOON + l, lerpf(mc[0] + 18, 244, a), lerpf(mc[1] + 20, 238, a), lerpf(mc[2] + 24, 216, a));
+    }
+    for (int l = 1; l <= 7; l++) {
+        float g = 34 * moon_vis * l / 7.0f;
+        pal_set(IDX_MOON + 16 + l, mc[0] + g * 5 / 6, mc[1] + g * 5 / 6, mc[2] + g);
+    }
+    for (int i = 0; i < ncloud; i++) {   // each cloud blends toward a pale color of the horizon light
+        float cs[3];
+        sky_rgb((int)clouds[i].y, cs);
+        float lr = sk_hor[0] * 0.6f + 40, lg = sk_hor[1] * 0.6f + 40, lb = sk_hor[2] * 0.6f + 48;
+        for (int l = 1; l <= 7; l++) {
+            float a = l / 7.0f * clouds[i].dens * (0.4f + 0.6f * sk_amb);
+            pal_set(IDX_CLOUD + i * 8 + l, lerpf(cs[0], lr, a), lerpf(cs[1], lg, a), lerpf(cs[2], lb, a));
+        }
+    }
+    if (aurora_on) {
+        float as[3], vis = clampf((star_vis - 0.55f) * 2.2f, 0, 1);
+        sky_rgb(70, as);
+        for (int l = 1; l <= 15; l++) for (int ph = 0; ph < 2; ph++) {   // the shimmer is the palette cycling a little differently for each phase
+            float v = l / 15.0f * 62.0f * vis * (0.75f + 0.25f * sinf(t * 0.6f + ph * 3.1f + l * 0.3f));
+            float h = aur_hue;
+            pal_set(IDX_AUR + l * 2 + ph, as[0] + v * (0.25f + 0.7f * (h > 0.55f ? 1 : 0.2f)), as[1] + v, as[2] + v * (0.5f + 0.5f * h));
         }
     }
 }
@@ -772,9 +909,9 @@ static void glow_init(void) {
 }
 static void flies_reset(void) {
     for (int i = 0; i < NFLY; i++) {
-        flies[i].x = frange(0, SW); flies[i].y = frange(150, 305); flies[i].ang = frange(0, 6.28f);
-        flies[i].ph = frange(0, 6.28f); flies[i].rate = frange(0.9f, 1.7f); flies[i].spd = frange(8, 22);
-        flies[i].col = (uint8_t)irange(0, 2);
+        flies[i].x = sfrange(0, SW); flies[i].y = sfrange(150, 305); flies[i].ang = sfrange(0, 6.28f);
+        flies[i].ph = sfrange(0, 6.28f); flies[i].rate = sfrange(0.9f, 1.7f); flies[i].spd = sfrange(8, 22);
+        flies[i].col = (uint8_t)sirange(0, 2);
     }
 }
 static void part_add(float x, float y, float vx, float vy, float life, int kind, int r, int g, int b) {
@@ -842,8 +979,6 @@ static void sim_effects(float dt) {
     // the sky, slowly: a full day takes five minutes, and a new land does not reset it
     hours += dt * (24.0f / 300.0f);
     if (hours >= 24) hours -= 24;
-    moon_u += dt / 900.0f;
-    if (moon_u > 1.12f) moon_u = -0.25f;
     shoot_wait -= dt;
     if (quality > 0) shoot_t = 0;
     if (shoot_t > 0) { shoot_t -= dt; shoot_x += shoot_vx * dt; shoot_y += shoot_vy * dt; }
@@ -851,18 +986,27 @@ static void sim_effects(float dt) {
         shoot_x = frange(60, SW - 60); shoot_y = frange(10, 70); float a = frange(0.35f, 0.85f);
         shoot_vx = cosf(a) * 260 * (irange(0, 1) ? 1 : -1); shoot_vy = sinf(a) * 150; shoot_t = 0.9f; shoot_wait = frange(20, 55);
     }
-    for (int i = 0; i < ncloud; i++) { clouds[i].x += clouds[i].sp * dt; if (clouds[i].x > SW + 120) clouds[i].x = -140; }
     aur_ph += dt;
     if (scene_state == 1) {   // a new level: the light goes down, the landscape is made new in the dark, the light comes back
         scene_fade -= dt / 1.8f;
         if (scene_fade <= 0.04f) {
-            scene_fade = 0.04f; gen_scene(rnd32()); flies_reset(); scene_state = 2;
-            if (lvl_pending) { snprintf(lvl_text, sizeof lvl_text, "LEVEL %d  %s", level, scene_name); lvl_t = 5.0f; lvl_pending = false; }
+            scene_fade = 0.04f; scene_state = 3;   // dark now, the main loop makes the new land outside the lock
         }
     } else if (scene_state == 2) {
         scene_fade += dt / 2.6f;
         if (scene_fade >= 1.0f) { scene_fade = 1.0f; scene_state = 0; }
     }
+}
+
+// Makes the new land in the dark. It takes a while, so it is done outside the lock and the rules never wait for it.
+static void scene_regen_step(void) {
+    if (scene_state != 3) return;
+    gen_scene(srnd32());
+    flies_reset();
+    LOCK();
+    if (lvl_pending) { snprintf(lvl_text, sizeof lvl_text, "LEVEL %d  %s", level, scene_name); lvl_t = 5.0f; lvl_pending = false; }
+    scene_state = 2;
+    UNLOCK();
 }
 
 // What the picture needs from the rules, copied once a frame so the rules never wait for the drawing.
