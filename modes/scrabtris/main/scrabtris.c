@@ -52,7 +52,7 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 #define SOFT_DROP 0.075f
 #define DAS_DELAY 0.16f
 #define ARR_RATE 0.05f
-#define NHUE 16
+#define NHUE 32
 #define NSTARS 130
 #define NFLY 3
 #define NPART 240
@@ -333,8 +333,13 @@ static int min_blocks = 1, max_blocks = 6;   // the smallest and the biggest pie
 static int bomb_idx = 2;                      // 0 none, 1 rare, 2 normal, 3 often
 static int spell_idx = 1;                     // pieces that arrive already spelling a word: 0 none, 1 sometimes, 2 often
 static int ghost_on = 1;                      // the landing hint
+static int tint_on = 0;                       // the dim glass behind the blocks
+static int dots_on = 0;                       // the grid of dots behind the blocks
+static int colors_idx = 0;                    // piece colorway, 0 picks one at random for each game
 // Every setting in one list, shown on the title screen and in the Esc menu.
-enum { O_WIDTH, O_WORDS, O_START, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, NOPT };
+enum { O_WIDTH, O_WORDS, O_START, O_SPEED, O_MIN, O_MAX, O_BOMBS, O_SPELL, O_GHOST, O_TINT, O_DOTS, O_COLORS, NOPT };
+#define NCW 12
+static const char *const NM_COLORS[NCW] = {"Random", "Classic", "Pastel", "Earth", "Primary", "Neon", "Jewel", "Ocean", "Sunset", "Candy", "Forest", "Slate"};
 static const char *const NM_WORDS[4] = {"Off", "3 letters+", "4 letters+", "5 letters+"};
 static const char *const NM_BOMBS[4] = {"None", "Rare", "Normal", "Often"};
 static const char *const NM_SPELL[3] = {"None", "Sometimes", "Often"};
@@ -350,11 +355,17 @@ static const OptDef OPTS[NOPT] = {
     {"Bombs", "df_bo", &bomb_idx, 0, 3, 2, NM_BOMBS},
     {"Word pieces", "df_sw", &spell_idx, 0, 2, 1, NM_SPELL},
     {"Landing hint", "df_gh", &ghost_on, 0, 1, 1, NM_ONOFF},
+    {"Board tint", "df_tn", &tint_on, 0, 1, 0, NM_ONOFF},
+    {"Grid dots", "df_gd", &dots_on, 0, 1, 0, NM_ONOFF},
+    {"Colors", "df_cw", &colors_idx, 0, NCW - 1, 0, NM_COLORS},
 };
 static int menu_sel, menu_from;
 static Cell board[BROWS][MAXW];
 static bool mark[BROWS][MAXW];
-static Piece cur, nextq[3];
+static Piece cur, nextq[3], bank;
+static bool bank_has, bank_used;            // a piece put aside with Enter, and whether this piece has already used the bank
+static float shake_t, shake_amp, shake_dur;  // the board shakes when a row goes
+static int cw_active = 1;                    // the colorway in use this game
 static float fall_t, lock_t, phase_t;
 static int lock_resets, since_bomb;
 static int level = 1, lines_total, words_total, cleared_events;
@@ -923,10 +934,49 @@ static void part_add(float x, float y, float vx, float vy, float life, int kind,
         return;
     }
 }
-// Sixteen block colors. Light ones carry dark letters, deep ones carry white letters, chosen from how bright the color is.
-static const uint8_t HUES[NHUE][3] = {
+// Block colors: 32 shades made from a colorway. Light ones carry dark letters, deep ones carry white letters, chosen from how bright the color is.
+static uint8_t HUES[NHUE][3];
+static const uint8_t CLASSIC16[16][3] = {
     {255, 122, 112}, {255, 164, 84}, {255, 210, 86}, {216, 234, 96}, {128, 226, 104}, {78, 214, 150}, {70, 208, 218}, {92, 166, 255},
     {112, 120, 245}, {172, 124, 250}, {230, 118, 232}, {255, 128, 182}, {214, 62, 92}, {196, 186, 160}, {206, 228, 248}, {52, 150, 120}};
+typedef struct { float ha, hb, s0, s1, v0, v1; int nset; float set[6]; } Colorway;
+static const Colorway CWAYS[NCW] = {
+    {0, 0, 0, 0, 0, 0, 0, {0}}, {0, 0, 0, 0, 0, 0, 0, {0}},   // Random and Classic are handled apart
+    {0, 360, 0.26f, 0.42f, 0.93f, 1.0f, 0, {0}},                          // Pastel
+    {8, 112, 0.34f, 0.66f, 0.42f, 0.78f, 0, {0}},                         // Earth, reds and browns and olives
+    {0, 0, 0.82f, 0.96f, 0.82f, 1.0f, 6, {0, 40, 58, 125, 215, 272}},     // Primary, red orange yellow green blue purple in several shades
+    {0, 360, 0.9f, 1.0f, 0.95f, 1.0f, 0, {0}},                            // Neon
+    {0, 360, 0.6f, 0.85f, 0.45f, 0.72f, 0, {0}},                          // Jewel
+    {160, 238, 0.35f, 0.88f, 0.6f, 1.0f, 0, {0}},                         // Ocean
+    {-18, 52, 0.5f, 0.88f, 0.8f, 1.0f, 0, {0}},                           // Sunset
+    {0, 0, 0.4f, 0.72f, 0.88f, 1.0f, 6, {330, 300, 186, 160, 48, 14}},    // Candy
+    {64, 166, 0.34f, 0.72f, 0.38f, 0.76f, 0, {0}},                        // Forest
+    {212, 238, 0.06f, 0.32f, 0.46f, 1.0f, 0, {0}},                        // Slate
+};
+static void hsv_rgb(float h, float s, float v, uint8_t *o) {
+    h = fmodf(h, 360.0f); if (h < 0) h += 360.0f;
+    float c = v * s, x = c * (1 - fabsf(fmodf(h / 60.0f, 2.0f) - 1)), m = v - c, r = 0, g = 0, b = 0;
+    int k = (int)(h / 60.0f);
+    switch (k) { case 0: r = c; g = x; break; case 1: r = x; g = c; break; case 2: g = c; b = x; break; case 3: g = x; b = c; break; case 4: r = x; b = c; break; default: r = c; b = x; break; }
+    o[0] = (uint8_t)clampf((r + m) * 255, 0, 255); o[1] = (uint8_t)clampf((g + m) * 255, 0, 255); o[2] = (uint8_t)clampf((b + m) * 255, 0, 255);
+}
+static inline float fracf(float x) { return x - floorf(x); }
+// Fills the 32 shades. The shades are spread with the golden ratio so neighbours differ, and each piece shape picks its own, so shapes can be told apart.
+static void colorway_build(int cw) {
+    if (cw <= 1) {
+        for (int i = 0; i < NHUE; i++) {
+            float f = i < 16 ? 1.0f : i < 24 ? 0.82f : 1.1f;
+            for (int k = 0; k < 3; k++) HUES[i][k] = (uint8_t)clampf(CLASSIC16[(i * 5) % 16][k] * f, 0, 255);
+        }
+        return;
+    }
+    const Colorway *w = &CWAYS[cw];
+    for (int i = 0; i < NHUE; i++) {
+        float t1 = fracf(i * 0.618034f), t2 = fracf(i * 0.381966f + 0.2f), t3 = fracf(i * 0.707107f + 0.1f);
+        float h = w->nset ? w->set[i % w->nset] + (i / w->nset) * 4.0f : lerpf(w->ha, w->hb, t1);
+        hsv_rgb(h, lerpf(w->s0, w->s1, t2), lerpf(w->v0, w->v1, t3), HUES[i]);
+    }
+}
 static inline bool hue_dark_text(int h) { return (HUES[h][0] * 30 + HUES[h][1] * 59 + HUES[h][2] * 11) / 100 > 138; }
 
 static void visitor_update(float dt);
@@ -1029,6 +1079,10 @@ typedef struct {
     bool grounded, held_left, held_right, held_down, fx_l_bad, fx_r_bad;
     char wlog[16][9];
     int wlog_n, wlog_total;
+    Piece bank;
+    bool bank_has, bank_used;
+    float shake;
+    int cw;
 } Snap;
 static Snap S;
 

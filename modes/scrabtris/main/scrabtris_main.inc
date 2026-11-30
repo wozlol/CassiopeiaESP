@@ -79,6 +79,8 @@ void app_main(void) {
     rng ^= entropy(); if (!rng) rng = 1;
     srng ^= entropy() * 2654435761u; if (!srng) srng = 1;
     opts_load();
+    cw_active = colors_idx ? colors_idx : 1 + (int)(srnd32() % (NCW - 1));
+    colorway_build(cw_active);
     bw = bw_next;
     hiscore = settings_get("df_hi", 0);
     layout();
@@ -211,7 +213,7 @@ int main(int argc, char **argv) {
     host_panel = calloc((size_t)SW * SH, 2); host_ref = calloc((size_t)SW * SH, 2);
     scene_map = malloc((size_t)SW * SH); bg_idx = malloc((size_t)SW * SH); cloud_spr = malloc((size_t)NCLOUD * CLW * CLH);
     bb = malloc((size_t)SW * BH * 2); sendbuf = malloc((size_t)SW * BH * 2);
-    shapes_init(); glow_init(); blocks_init();
+    shapes_init(); glow_init(); colorway_build(1); blocks_init(); cw_built = 1;
     printf("shapes %d (1:%d 2:%d 3:%d 4:%d 5:%d 6:%d)\n", nshapes, nby[1], nby[2], nby[3], nby[4], nby[5], nby[6]);
     layout();
     moon_phase = 0.3f;
@@ -259,6 +261,19 @@ int main(int argc, char **argv) {
       printf("esc menu pause: piece row %d to %d, fall timer %.2f to %.2f, wait %.2f s changed to %.2f s after Start speed one step slower: %s\n", py0, cur.py, ft0, fall_t, before, fall_interval(), py0 == cur.py && fall_interval() > before ? "ok" : "BAD");
       game_key(K_ESC, true); game_key(K_ESC, false);
       start_idx = ss; speed_idx = su; level = lv; game_reset(false); }
+    { // Enter banks the piece, a second Enter on the same piece does nothing, after it lands Enter swaps
+      game_reset(false); int s0 = cur.shape; Piece nx = nextq[0];
+      game_key(K_ENTER, true); game_key(K_ENTER, false);
+      bool a = bank_has && bank.shape == s0 && cur.shape == nx.shape;
+      Piece c1 = cur; game_key(K_ENTER, true); game_key(K_ENTER, false);
+      bool b = cur.shape == c1.shape && bank.shape == s0;
+      cur.py = BROWS - 1; while (cur.py > 0 && !fits(&cur, cur.rot, cur.px, cur.py)) cur.py--; lock_t = 10; for (int i = 0; i < 80; i++) game_update(0.01f);
+      int s2 = cur.shape; Piece cc = cur; game_key(K_ENTER, true); game_key(K_ENTER, false);
+      bool c = cur.shape == s0 && bank.shape == cc.shape && s2 == cc.shape;
+      printf("bank: put aside %s, second press ignored %s, swap after landing %s\n", a ? "ok" : "BAD", b ? "ok" : "BAD", c ? "ok" : "BAD");
+      cw_active = 2; for (int i = 0; i < 40; i++) step_frame(false, true, argv[2], i == 39 ? "bankshot" : NULL);
+      for (int cw = 1; cw < NCW; cw++) { colorway_build(cw); int dark = 0; for (int i = 0; i < NHUE; i++) dark += HUES[i][0] * 30 + HUES[i][1] * 59 + HUES[i][2] * 11 < 13800; printf("colorway %d %s: %d of 32 shades take white letters\n", cw, NM_COLORS[cw], dark); }
+      cw_active = 1; colorway_build(1); game_reset(false); }
     { int saved_min = min_blocks, saved_max = max_blocks, bad = 0, bombs = 0, spelled = 0, total_p = 4000;   // Min and Max blocks, bombs and spelled pieces
       min_blocks = 3; max_blocks = 4;
       for (int i = 0; i < total_p; i++) { Piece p; make_piece(&p); if (p.bomb) { bombs++; continue; } int sz = shapes[p.shape].n; if (sz < 3 || sz > 4) bad++; }

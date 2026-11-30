@@ -41,7 +41,6 @@ static bool is_line_shape(int shape, bool *horizontal) {
 }
 static void make_piece(Piece *p) {
     memset(p, 0, sizeof *p);
-    p->hue = (uint8_t)irange(0, NHUE - 1);
     static const int BOMB_GAP[4] = {0, 14, 5, 2}, BOMB_PCT[4] = {0, 5, 9, 14};
     if (bomb_idx > 0 && since_bomb > BOMB_GAP[bomb_idx] && irange(0, 99) < BOMB_PCT[bomb_idx]) {   // rare bomb, a single block that blows up where it lands
         p->shape = (uint8_t)by_size[1][0]; p->bomb = true; since_bomb = 0;
@@ -55,6 +54,7 @@ static void make_piece(Piece *p) {
     int t = irange(0, total - 1), n = min_blocks;
     for (; n < max_blocks; n++) { t -= w[n]; if (t < 0) break; }
     p->shape = (uint8_t)by_size[n][irange(0, nby[n] - 1)];
+    p->hue = (uint8_t)((p->shape * 11 + 3 + irange(0, 2)) % NHUE);   // each shape keeps to its own shade, give or take a step
     const Shape *s = &shapes[p->shape];
     bool horiz = true, line = is_line_shape(p->shape, &horiz);
     static const int SPELL_PCT[3] = {0, 28, 65};
@@ -100,7 +100,8 @@ static bool try_rotate(int dir) {
     return false;
 }
 
-static void spawn_next(void) {
+static void spawn_next(bool from_bank) {
+    bank_used = from_bank;   // after a lock the bank is free again, after using it once it waits for the next lock
     cur = nextq[0]; nextq[0] = nextq[1]; nextq[1] = nextq[2];
     make_piece(&nextq[2]);
     place_at_spawn(&cur);
@@ -109,6 +110,22 @@ static void spawn_next(void) {
     if (!fits(&cur, cur.rot, cur.px, cur.py)) { game_over(); return; }
     if (irs_pending) { try_rotate(irs_pending); irs_pending = 0; }   // a turn pressed while the last piece was clearing
 }
+// Enter puts the falling piece in the bank, or swaps it with the banked one. Once for each piece that falls.
+static void bank_piece(void) {
+    if (state != ST_PLAY || phase != PH_DROP || bank_used) return;
+    if (!bank_has) {
+        bank = cur; bank_has = true;
+        spawn_next(true);
+        return;
+    }
+    Piece t = bank;
+    place_at_spawn(&t);
+    if (!fits(&t, t.rot, t.px, t.py)) return;   // no room for it at the top, nothing happens
+    bank = cur; cur = t;
+    fall_t = 0; lock_t = 0; lock_resets = 0; slide_x = 0;
+    bank_used = true;
+}
+
 // Starts a game from nothing. A new game after the first one also gets a new land, with the quick dark and the light coming back.
 static void game_reset(bool new_land) {
     rng ^= entropy(); if (!rng) rng = 1;   // a different first level every time
@@ -119,13 +136,15 @@ static void game_reset(bool new_land) {
     memset(row_flash, 0, sizeof row_flash);
     level = 1; lines_total = words_total = cleared_events = 0; score = 0; chain = 0; since_bomb = 0;
     memset(wlog, 0, sizeof wlog); wlog_n = wlog_total = 0;
+    bank_has = false; bank_used = false; shake_t = 0; shake_amp = 0;
+    cw_active = colors_idx ? colors_idx : irange(1, NCW - 1);   // Random picks a colorway for each game
     banner_t = 0; banner[0] = 0; irs_pending = 0; soft_block = held_down; over_t = 0;
     fx_l = fx_r = fx_d = 0; slide_x = 0; rot_flash = 0; fx_l_bad = fx_r_bad = false;
     move_dir = held_left && !held_right ? -1 : held_right && !held_left ? 1 : 0;   // from the keys really held, never left over from before
     das_t = DAS_DELAY;
     queue_fill();
     state = ST_PLAY;
-    spawn_next();
+    spawn_next(false);
     snprintf(lvl_text, sizeof lvl_text, "LEVEL 1  %s", scene_name);
     lvl_t = 4.0f;
     if (new_land && scene_state == 0) {
@@ -257,6 +276,10 @@ static void start_clear(bool bomb) {
         int np = (int)((14 + bomb_r * 8) * (fx_density() + 0.15f));
         for (int i = 0; i < np; i++) { float a = frange(0, 6.28f), v = frange(30, 70 + bomb_r * 25); part_add(cx, cy, cosf(a) * v, sinf(a) * v - 20, frange(0.5f, 1.1f), 0, 255, irange(150, 230), irange(60, 120)); }
     }
+    if (lines > 0 || bomb) {   // a row going shakes the board at once, hard, for a short moment
+        shake_amp = fminf(5.0f + 3.0f * lines + (bomb ? 4.0f * bomb_r : 0.0f), 16.0f);
+        shake_dur = shake_t = 0.45f;
+    } else if (word_n) { shake_amp = 3.0f; shake_dur = shake_t = 0.25f; }
     fly_excite = quality == 0 ? 1.0f : 0.0f;
     phase = PH_FLASH; phase_t = 0;
 }
@@ -360,7 +383,8 @@ static void game_key(int code, bool down) {
             } else if (code == K_UP || code == K_X || code == K_Z || code == K_SLASH || code == K_CAPS) {
                 int d = (code == K_Z || code == K_SLASH || code == K_CAPS) ? -1 : 1;   // / and Caps turn it the other way
                 if (phase == PH_DROP) try_rotate(d); else irs_pending = d;
-            } else if (code == K_SPACE || code == K_P) state = ST_PAUSE;
+            } else if (code == K_ENTER) bank_piece();
+            else if (code == K_SPACE || code == K_P) state = ST_PAUSE;
             else if (code == K_ESC) open_menu(ST_PLAY);
             break;
         case ST_PAUSE:
@@ -398,6 +422,7 @@ static void game_update(float dt) {
     slide_x *= expf(-dt * 26.0f);
     if (fabsf(slide_x) < 0.4f) slide_x = 0;
     rot_flash = fmaxf(0, rot_flash - dt * 6.0f);
+    if (shake_t > 0) { shake_t -= dt; if (shake_t < 0) shake_t = 0; }
     if (state == ST_OVER) { over_t += dt; return; }
     if (state != ST_PLAY) return;
     if (move_dir) {   // held side key: first move at once when pressed, then after a short wait it repeats
@@ -444,7 +469,7 @@ static void game_update(float dt) {
         }
         case PH_WAIT:
             phase_t -= dt;
-            if (phase_t <= 0) spawn_next();
+            if (phase_t <= 0) spawn_next(false);
             break;
     }
 }
@@ -461,6 +486,8 @@ static void snap_take(void) {
     memcpy(S.wlog, wlog, sizeof wlog); S.wlog_n = wlog_n; S.wlog_total = wlog_total;
     memcpy(S.banner, banner, sizeof banner); memcpy(S.lvl_text, lvl_text, sizeof lvl_text); memcpy(S.scene_name, scene_name, sizeof scene_name);
     S.banner_t = banner_t; S.banner_life = banner_life; S.lvl_t = lvl_t; S.over_t = over_t; S.fall_t = fall_t;
+    S.bank = bank; S.bank_has = bank_has; S.bank_used = bank_used; S.cw = cw_active;
+    S.shake = shake_t > 0 ? shake_amp * (shake_t / shake_dur) : 0;
     S.slide_x = slide_x; S.rot_flash = rot_flash; S.fx_l = fx_l; S.fx_r = fx_r; S.fx_d = fx_d;
     S.held_left = held_left; S.held_right = held_right; S.held_down = held_down; S.fx_l_bad = fx_l_bad; S.fx_r_bad = fx_r_bad;
     bool soft = held_down && !soft_block;

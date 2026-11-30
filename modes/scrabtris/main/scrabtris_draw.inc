@@ -31,6 +31,7 @@
 #define speed_idx S.speed_idx
 #define RB 7                 // width of the cloth ribbon round the board
 
+static int cw_built = -1;
 static uint16_t blk[NHUE][CELL * CELL];
 static uint8_t blk_a[CELL * CELL];
 
@@ -391,10 +392,11 @@ static void draw_ribbon_and_lights(void) {
     shade_rect(bx1, by0, 1, by1 - by0, 0, 18);
 }
 
-static void draw_board_band(float t) {
+static int shk_x, shk_y;   // how far the board is thrown this frame
+static void draw_board_inner(float t) {
     draw_ribbon_and_lights();
-    shade_rect(bx0, by0, bw * CELL, BROWS * CELL, rgb(2, 4, 12), 17);   // glass behind the blocks
-    for (int y = by0 + CELL; y < by1; y += CELL) {
+    if (S.optv[O_TINT]) shade_rect(bx0, by0, bw * CELL, BROWS * CELL, rgb(2, 4, 12), 17);   // dim glass behind the blocks, a setting
+    if (S.optv[O_DOTS]) for (int y = by0 + CELL; y < by1; y += CELL) {
         if (y < band_y0 || y >= band_y1) continue;
         for (int x = bx0 + CELL; x < bx1; x += CELL) if (in_clip(x)) PIX(x, y) = blend565(PIX(x, y), 0xFFFF, 4);
     }
@@ -414,6 +416,12 @@ static void draw_board_band(float t) {
             if (cur.bomb) draw_bomb(px, py, t, 32); else draw_block(px, py, cur.hue, cur.letters[i], wh, 32);
         }
     }
+}
+
+static void draw_board_band(float t) {
+    bx0 += shk_x; bx1 += shk_x; by0 += shk_y; by1 += shk_y;   // these are the board rectangle in the copy S
+    draw_board_inner(t);
+    bx0 -= shk_x; bx1 -= shk_x; by0 -= shk_y; by1 -= shk_y;
 }
 
 static void draw_effects_band(void) {
@@ -480,7 +488,7 @@ static void draw_hud_band(void) {
     static const char *LAB[5] = {"LEVEL", "SCORE", "LINES", "WORDS", "BEST"};
     int32_t val[5] = {level, score, lines_total, words_total, score > hiscore ? score : hiscore};
     for (int i = 0; i < 5; i++) {
-        int y = 12 + i * 18;
+        int y = 10 + i * 17;
         draw_text_sh(F_S, lx, y + 2, LAB[i], dim, 30);
         const char *v = fmt_int(val[i]);
         draw_text_sh(F_M, rx - text_w(F_M, v), y, v, br, 32);
@@ -490,19 +498,32 @@ static void draw_hud_band(void) {
     const char *sp = strchr(S.scene_name, ' ');
     snprintf(l1, sizeof l1, "%.*s", sp ? (int)(sp - S.scene_name) : 12, S.scene_name);
     snprintf(l2, sizeof l2, "%s", sp ? sp + 1 : "");
-    draw_text_sh(F_S, lx, 106, l1, nc, 30);
-    draw_text_sh(F_S, lx, 119, l2, nc, 30);
-    draw_text_sh(F_S, lx, 140, "NEXT", dim, 30);
+    draw_text_sh(F_S, lx, 98, l1, nc, 30);
+    draw_text_sh(F_S, lx, 110, l2, nc, 30);
+    draw_text_sh(F_S, lx, 126, "NEXT", dim, 30);
     int tot = 0;
     for (int n = 0; n < 3; n++) tot += shapes[nextq[n].shape].h[nextq[n].rot];
-    int cs = (py1 - 156 - 8 - 3 * 8) / (tot ? tot : 1);   // the cell size that fits all three, down to a small one when they are tall
+    int cs = (232 - 140 - 3 * 7) / (tot ? tot : 1);   // the cell size that fits all three, down to a small one when they are tall
     cs = cs > 13 ? 13 : cs < 7 ? 7 : cs;
-    int y = 156;
+    int y = 140;
     for (int n = 0; n < 3; n++) {
         const Piece *p = &nextq[n];
         const Shape *s = &shapes[p->shape];
-        for (int i = 0; i < s->n; i++) draw_mini(lx + s->c[p->rot][i].x * cs, y + s->c[p->rot][i].y * cs, cs, p->hue, (p->bomb || cs < 12) ? 0 : p->letters[i], p->bomb);
-        y += s->h[p->rot] * cs + 8;
+        for (int i = 0; i < s->n; i++) draw_mini(lx + s->c[p->rot][i].x * cs, y + s->c[p->rot][i].y * cs, cs, p->hue, (p->bomb || cs < 11) ? 0 : p->letters[i], p->bomb);
+        y += s->h[p->rot] * cs + 7;
+    }
+    {   // the bank, lower right, a plate behind a plate, set diagonally off one another like cards on two layers
+        fabric_rect(px0 + 16, 236, px1 - 1, 288, fab_ribbon, 20, 18, false);
+        fabric_rect(px0 + 3, 250, px1 - 14, 303, fab_panel, 31, 24, true);
+        draw_text_sh(F_S, px0 + 9, 253, "BANK", dim, S.bank_used ? 18 : 30);
+        if (S.bank_has) {
+            const Shape *s = &shapes[S.bank.shape];
+            int bcs = (303 - 268 - 4) / s->h[S.bank.rot];
+            int wfit = (px1 - 14 - px0 - 3 - 12) / s->w[S.bank.rot];
+            bcs = bcs > wfit ? wfit : bcs; bcs = bcs > 12 ? 12 : bcs < 5 ? 5 : bcs;
+            for (int i = 0; i < s->n; i++) draw_mini(px0 + 9 + s->c[S.bank.rot][i].x * bcs, 268 + s->c[S.bank.rot][i].y * bcs, bcs, S.bank.hue, (S.bank.bomb || bcs < 11) ? 0 : S.bank.letters[i], S.bank.bomb);
+            if (S.bank_used) shade_rect(px0 + 3, 250, px1 - 14 - px0 - 3, 53, rgb(2, 4, 12), 14);   // already used for this piece
+        }
     }
     if (banner_t > 0 && banner[0]) {   // the word that just cleared, big, fading
         float f = banner_t / banner_life;
@@ -760,7 +781,11 @@ static void part_rects(void) {
 
 static Cell prev_board[BROWS][MAXW];
 // Only the rows of the board that changed, the piece and where it will land, and the ribbon while a key light is on.
+static bool was_shaking;
 static void board_rects(void) {
+    bool shaking = S.shake > 0.5f;
+    if (shaking || was_shaking) mark_rect(bx0 - RB - 20, 0, bx1 + RB + 20, SH);   // the whole board is thrown about, send all of it and wipe where it was
+    was_shaking = shaking;
     for (int y = 0; y < BROWS; y++) {
         bool dirty = memcmp(board[y], prev_board[y], sizeof(Cell) * MAXW) != 0 || row_flash[y] > 0;
         int up = 0;
@@ -789,6 +814,11 @@ static void board_rects(void) {
 static void render_frame(float t_anim) {
     float t = t_anim;
     F_S = a11_font_get(0, false); F_M = a11_font_get(1, true); F_L = a11_font_get(5, true);
+    if (S.cw != cw_built) { colorway_build(S.cw); blocks_init(); cw_built = S.cw; force_full = true; }   // a new colorway repaints the blocks
+    {   // the shake: a new throw every frame, hard at first and dying away
+        int a = (int)S.shake;
+        shk_x = a > 0 ? sirange(-a, a) : 0; shk_y = a > 0 ? sirange(-a, a) : 0;
+    }
     qfade = scene_fade >= 0.999f ? 1.0f : floorf(scene_fade * 8.0f) / 8.0f;
     pfade = qfade;
     spans_clear();
