@@ -334,6 +334,26 @@ int main(int argc, char **argv) {
       bool r2 = !try_move(1) && cur.px == 2 && cur.py == 5;
       printf("slip: sideways into a block with room under it goes under %s, with no room it stays and never goes up %s\n", r1 ? "ok" : "BAD", r2 ? "ok" : "BAD");
       game_reset(false); }
+    { // the - key: a vertical piece of 6, spelling nothing, not again for 10 pieces. And a full row and a word that cross both clear in the same pass.
+      game_reset(false); long_wait = 0;
+      uint8_t before_letters[6]; memcpy(before_letters, cur.letters, 6);
+      game_key(K_MINUS, true); game_key(K_MINUS, false);
+      bool vert = shapes[cur.shape].n == 6 && shapes[cur.shape].w[cur.rot] == 1 && shapes[cur.shape].h[cur.rot] == 6;
+      bool nowords = true;
+      for (int len = 3; len <= 6; len++) for (int s0 = 0; s0 + len <= 6; s0++) { uint8_t f[8], r[8]; for (int k = 0; k < len; k++) { f[k] = cur.letters[s0 + k]; r[k] = cur.letters[s0 + len - 1 - k]; } if (is_word(f, len) || is_word(r, len)) nowords = false; }
+      Piece first = cur; game_key(K_MINUS, true); game_key(K_MINUS, false);
+      bool blocked = long_wait == 10 && memcmp(first.letters, cur.letters, 6) == 0;
+      for (int i = 0; i < 10; i++) { long_wait > 0 ? long_wait-- : 0; }
+      printf("long piece: standing 6 %s, spells nothing %s, a second ask is refused %s, free again after 10 pieces %s\n", vert ? "ok" : "BAD", nowords ? "ok" : "BAD", blocked ? "ok" : "BAD", long_wait == 0 ? "ok" : "BAD");
+      int ws = word_idx; word_idx = 1; game_reset(false); memset(board, 0, sizeof board);
+      for (int x = 0; x < bw; x++) board[14][x] = (Cell){(uint8_t)('Q' + (x % 2) * 5), 3, 0, 0, 0};   // a full row that spells nothing
+      board[14][2].ch = 'T'; board[13][2] = (Cell){'A', 3, 0, 0, 0}; board[12][2] = (Cell){'C', 3, 0, 0, 0};   // CAT downward through it
+      int l0 = lines_total, w0 = words_total;
+      start_clear(false);
+      bool rowmarked = true; for (int x = 0; x < bw; x++) rowmarked &= mark[14][x];
+      bool wordmarked = mark[12][2] && mark[13][2] && mark[14][2];
+      printf("row and word together: row cleared %s, word cleared %s, counted %d row and %d word\n", rowmarked ? "ok" : "BAD", wordmarked ? "ok" : "BAD", lines_total - l0, words_total - w0);
+      word_idx = ws; game_reset(false); }
     { int ss = start_idx, su = speed_idx, lv = level, qq = quality;   // how much animation is left at each pace
       printf("animation share, level 1 / 8 / 15 / 25:");
       for (int st = 2; st <= 4; st += 2) { start_idx = st; speed_idx = 4; printf("  start %s, speed up Normal:", START_NAME[st]); for (int L = 1; L <= 25; L += (L == 1 ? 7 : L == 8 ? 7 : 10)) { level = L; printf(" %.2f", anim_scale()); } }

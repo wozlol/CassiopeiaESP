@@ -46,7 +46,7 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 #define BROWS 15
 #define MAXW 14
 #define MINW 4
-#define BOARD_Y0 14
+#define BOARD_Y0 10
 #define PI_F 3.14159265f
 #define LOCK_DELAY 0.5f
 #define SOFT_DROP 0.075f
@@ -64,6 +64,7 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 #define K_SLASH 56
 #define K_CAPS 57
 #define K_BACKSPACE 42
+#define K_MINUS 45
 #define K_Q 20
 #define K_X 27
 #define K_Z 29
@@ -449,6 +450,7 @@ static uint8_t moon_spr[57 * 57];
 static struct { float x, y, b, ph, sp; uint8_t tint; } stars[NSTARS];
 static struct { float x, y, sp; int np; float ox[NPUFF], oy[NPUFF], rx[NPUFF], ry[NPUFF], rot[NPUFF]; float dens; } clouds[NCLOUD];
 static int ncloud;
+static bool rays_sun, rays_moon;         // whether this land has light beams, not every land does, and when it does they stay until the sun or moon is gone
 static float aur_ph, aur_hue, aur_c[SW], aur_k[SW];
 static float shoot_x, shoot_y, shoot_vx, shoot_vy, shoot_t, shoot_wait;
 static float scene_fade = 1.0f;
@@ -699,6 +701,7 @@ static void gen_scene(uint32_t seed) {
     const Biome *B = &BIOMES[biome];
     nlayer = B->nl;
     aurora_on = sirange(0, 99) < (biome == 6 || (season == 3 && biome != 2) ? 16 : 5);   // northern lights are rare, more in the cold lands
+    rays_sun = sirange(0, 99) < 28; rays_moon = sirange(0, 99) < 22;
     int cover = sirange(0, 99);   // how cloudy this land is: clear, sparse, some, or a lot
     float dens_mul;
     if (cover < 14) { ncloud = 0; dens_mul = 1; }

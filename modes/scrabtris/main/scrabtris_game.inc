@@ -154,7 +154,9 @@ static bool piece_flip(void) {
     return false;
 }
 
+static int long_wait;   // pieces to go before the long piece can be asked for again
 static void spawn_next(bool from_bank) {
+    if (long_wait > 0 && !from_bank) long_wait--;
     bank_used = from_bank;   // after a lock the bank is free again, after using it once it waits for the next lock
     cur = nextq[0]; nextq[0] = nextq[1]; nextq[1] = nextq[2];
     make_piece(&nextq[2]);
@@ -165,6 +167,42 @@ static void spawn_next(bool from_bank) {
     if (irs_pending) { try_rotate(irs_pending); irs_pending = 0; }   // a turn pressed while the last piece was clearing
     if (flip_pending) { piece_flip(); flip_pending = false; }
 }
+// Letters for the long piece that spell nothing, forwards or backwards, so it can never clear itself and is sure to help complete rows.
+static void wordfree_letters(uint8_t *L, int n) {
+    for (int attempt = 0; attempt < 400; attempt++) {
+        for (int i = 0; i < n; i++) L[i] = pick_letter();
+        bool ok = true;
+        for (int len = 3; len <= n && ok; len++) for (int s0 = 0; s0 + len <= n && ok; s0++) {
+            uint8_t f[8], r[8];
+            for (int k = 0; k < len; k++) { f[k] = L[s0 + k]; r[k] = L[s0 + len - 1 - k]; }
+            if (is_word(f, len) || is_word(r, len)) ok = false;
+        }
+        if (ok) return;
+    }
+    static const char CONS[] = "BCDFGHJKLMNPQRSTVWXZ";
+    for (int i = 0; i < n; i++) L[i] = (uint8_t)CONS[(i * 7 + 3) % 20];
+}
+// The - key swaps the falling piece for the longest piece there is, standing up. Not again for 10 pieces.
+static void long_piece(void) {
+    if (state != ST_PLAY || phase != PH_DROP || long_wait > 0) return;
+    int ft = -1, fr = 0;
+    for (int ti = 0; ti < nby[6] && ft < 0; ti++) for (int r = 0; r < 4; r++) if (shapes[by_size[6][ti]].w[r] == 1 && shapes[by_size[6][ti]].h[r] == 6) { ft = by_size[6][ti]; fr = r; break; }
+    if (ft < 0) return;
+    Piece q;
+    memset(&q, 0, sizeof q);
+    q.shape = (uint8_t)ft; q.rot = (uint8_t)fr; q.hue = (uint8_t)((ft * 11 + 3) % NHUE);
+    wordfree_letters(q.letters, 6);
+    for (int d = 0; d < bw; d++) for (int sgn = -1; sgn <= 1; sgn += 2) {
+        int x = cur.px + sgn * d;
+        if (x < 0 || x >= bw) continue;
+        q.px = (int8_t)x; q.py = 0;
+        if (!fits(&q, q.rot, q.px, q.py)) continue;
+        cur = q; fall_t = 0; lock_t = 0; lock_resets = 0; slide_x = 0; rot_flash = 1.0f;
+        long_wait = 10;
+        return;
+    }
+}
+
 // Enter puts the falling piece in the bank, or swaps it with the banked one. Once for each piece that falls.
 static void bank_piece(void) {
     if (state != ST_PLAY || phase != PH_DROP || bank_used) return;
@@ -191,7 +229,7 @@ static void game_reset(bool new_land) {
     memset(row_flash, 0, sizeof row_flash);
     level = 1; lines_total = words_total = cleared_events = 0; score = 0; chain = 0; since_bomb = 0;
     memset(wlog, 0, sizeof wlog); wlog_n = wlog_total = 0;
-    bank_has = false; bank_used = false; shake_t = 0; shake_amp = 0;
+    bank_has = false; bank_used = false; shake_t = 0; shake_amp = 0; long_wait = 0;
     cw_active = colors_idx ? colors_idx : irange(1, NCW - 1);   // Random picks a colorway for each game
     banner_t = 0; banner[0] = 0; irs_pending = 0; flip_pending = false; soft_block = held_down; over_t = 0;
     fx_l = fx_r = fx_d = 0; slide_x = 0; rot_flash = 0; fx_l_bad = fx_r_bad = false;
@@ -445,6 +483,7 @@ static void game_key(int code, bool down) {
                 int d = (code == K_Z || code == K_SLASH || code == K_CAPS) ? -1 : 1;   // / and Caps turn it the other way
                 if (phase == PH_DROP) try_rotate(d); else irs_pending = d;
             } else if (code == K_BACKSPACE) bank_piece();
+            else if (code == K_MINUS) long_piece();
             else if (code == K_ENTER) { if (phase == PH_DROP) piece_flip(); else flip_pending = !flip_pending; }   // Enter mirrors the piece
             else if (code == K_SPACE || code == K_P) state = ST_PAUSE;
             else if (code == K_ESC) open_menu(ST_PLAY);

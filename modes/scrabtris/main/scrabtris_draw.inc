@@ -29,7 +29,7 @@
 #define over_t S.over_t
 #define word_idx S.word_idx
 #define speed_idx S.speed_idx
-#define RB 7                 // width of the cloth ribbon round the board
+#define RB 5                 // width of the cloth ribbon round the board, the same on all four sides
 
 static int cw_built = -1;
 static uint16_t blk[NHUE][CELL * CELL];
@@ -235,7 +235,7 @@ static void draw_sun(void) {
         for (int x = sun_x - SUN_H > clip_x0 ? sun_x - SUN_H : clip_x0; x <= sun_x + SUN_H && x < clip_x1; x++) {
             int dx = x - sun_x, d2 = dx * dx + dy * dy;
             if (d2 > SUN_H * SUN_H || !sky_at(x, y)) continue;
-            if (d2 <= SUN_R * SUN_R) { PIX(x, y) = blend565(PIX(x, y), disc, (int)(31 * sun_a)); continue; }
+            if (d2 <= SUN_R * SUN_R) { PIX(x, y) = blend565(PIX(x, y), disc, sun_a >= 0.25f ? 32 : (int)(sun_a * 128)); continue; }   // the sun is solid, it only thins out as it rises and sets
             float q = (sqrtf((float)d2) - SUN_R) / (float)(SUN_H - SUN_R), g = 70 * sun_a * (1 - q) * (1 - q);
             int v = (int)g;
             if (v > 1) PIX(x, y) = add565(PIX(x, y), gr * v >> 8, gg * v >> 8, gb * v >> 8);
@@ -300,10 +300,9 @@ static void draw_rays(int cxp, int cyp, int R, const uint8_t *spr, float a, int 
         }
     }
 }
-static void draw_beams(void) {
-    if (quality > 0) return;
-    draw_rays(sun_x, sun_y, RMS, ray_sun, sun_a * (0.3f + 0.7f * sun_warm / 32.0f) * 0.5f, 255, 222, 165);   // stronger when the sun is low
-    draw_rays(moon_x, moon_y, RMM, ray_moon, moon_a * 0.32f, 170, 190, 255);
+static void draw_beams(void) {   // not every land has them, and a land that does keeps them for as long as the sun or the moon is up, they never switch on and off
+    if (rays_sun) draw_rays(sun_x, sun_y, RMS, ray_sun, sun_a * (0.3f + 0.7f * sun_warm / 32.0f) * 0.5f, 255, 222, 165);   // stronger when the sun is low
+    if (rays_moon) draw_rays(moon_x, moon_y, RMM, ray_moon, moon_a * 0.32f, 170, 190, 255);
 }
 
 // ---------- things that move over the scenery, drawn fresh each frame
@@ -426,7 +425,7 @@ static void draw_tri(int tipx, int cy, int s, int dir /*0 left, 1 right, 2 down*
 
 // ---------- the board, with its cloth ribbon and the lights that show a key was pressed
 static void draw_ribbon_and_lights(void) {
-    int top = by0 - 5, bot = by1 + RB - 1;
+    int top = by0 - RB, bot = by1 + RB;
     fabric_rect(bx0 - RB, top, bx0, bot, fab_ribbon, 31, 26, false);
     fabric_rect(bx1, top, bx1 + RB, bot, fab_ribbon, 31, 26, false);
     fabric_rect(bx0 - RB, top, bx1 + RB, by0, fab_ribbon, 31, 26, false);
