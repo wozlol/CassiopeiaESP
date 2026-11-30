@@ -436,6 +436,16 @@ static void draw_themes(void) {
     put(UI_ROWS - 1, 0, " Up Down preview   Enter keeps it   Esc cancels", true);
     row_rev(UI_ROWS - 1);
 }
+
+// The name shown for a program in the slot list. Mode 1 is the Terminal, the others are their names with capitals.
+static const char *slot_title(const char *project, char *out, size_t cap) {
+    if (!strcmp(project, "mode1")) return "Terminal";
+    if (!strcmp(project, "mammalmoshing")) return "Mammal Moshing";
+    if (!strcmp(project, "asciiroids-iii")) return "Asciiroids III";
+    snprintf(out, cap, "%s", project);
+    if (out[0] >= 'a' && out[0] <= 'z') out[0] = (char)(out[0] - 32);
+    return out;
+}
 static void draw(void) {
     if (theme_mode) { draw_themes(); return; }
     for (int i = 0; i < UI_COLS * UI_ROWS; i++) screen[i] = (terminal_cell_t){' ', DISPLAY_DEFAULT_FG, DISPLAY_DEFAULT_BG, 0};
@@ -445,8 +455,8 @@ static void draw(void) {
     for (int i = 0; i < NSLOTS; i++) {
         const esp_partition_t *p = slot_by_name(SLOT_NAMES[i]);
         esp_app_desc_t d;
-        char b[100];
-        if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) snprintf(b, sizeof b, "  [%d]  %s %s", i + 1, strcmp(d.project_name, "mode1") == 0 ? "Terminal" : d.project_name, d.version);
+        char b[100], title[32];
+        if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) snprintf(b, sizeof b, "  [%d]  %s %s", i + 1, slot_title(d.project_name, title, sizeof title), d.version);
         else snprintf(b, sizeof b, "  [%d]  (empty)", i + 1);
         put(3 + i, 0, b, sel == i);
         if (sel == i) row_rev(3 + i);
