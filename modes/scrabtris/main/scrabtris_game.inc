@@ -482,10 +482,10 @@ static void game_key(int code, bool down) {
     }
     if (code == K_Q) { game_reset(state != ST_TITLE); return; }   // Q once starts a new game at once, from anywhere
     switch (state) {
-        case ST_TITLE:   // the settings, then Play
+        case ST_TITLE:   // Play first, then the settings
             if (code == K_UP) menu_sel = (menu_sel + NOPT) % (NOPT + 1);
             else if (code == K_DOWN) menu_sel = (menu_sel + 1) % (NOPT + 1);
-            else if ((code == K_LEFT || code == K_RIGHT) && menu_sel < NOPT) opt_change(menu_sel, code == K_RIGHT ? 1 : -1);
+            else if ((code == K_LEFT || code == K_RIGHT) && menu_sel >= 1) opt_change(menu_sel - 1, code == K_RIGHT ? 1 : -1);
             else if (code == K_ENTER || code == K_SPACE) game_reset(false);
             else if (code == K_ESC) platform_loader();
             break;

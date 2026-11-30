@@ -672,7 +672,7 @@ static void draw_hud_band(void) {
 static void list_row(int cx, int y, int i, int sel, bool game_menu) {
     bool on = i == sel;
     uint16_t col = on ? rgb(255, 238, 196) : rgb(190, 200, 226);
-    int opt = game_menu ? i - 1 : i;           // which setting this row is, or out of range for a button
+    int opt = i - 1;                           // which setting this row is, or out of range for a button: Resume or Play come first in both lists
     const char *label = NULL;
     if (opt >= 0 && opt < NOPT) label = OPTS[opt].label;
     else if (game_menu) label = i == 0 ? "Resume" : i == NOPT + 1 ? "New Game" : "Quit";
@@ -713,8 +713,7 @@ static void draw_title_band(float t) {
         float b = 0.85f + 0.15f * sinf(t * 0.9f + i * 0.7f);
         draw_glyph(F_L, title[i], cx - (int)strlen(title) * 20 / 2 + i * 20 + 2, 38, rgb((int)(255 * b), (int)(226 * b), (int)(168 * b)), 32);
     }
-    draw_text_center_sh(F_S, cx, 78, "letters fall at dusk", rgb(196, 206, 232), 28);
-    list_draw(cx, 98, 6, 24, NOPT + 1, menu_sel, false);
+    list_draw(cx, 84, 6, 24, NOPT + 1, menu_sel, false);
     if (hiscore > 0) { char b[24]; snprintf(b, sizeof b, "best %ld", (long)hiscore); draw_text_center_sh(F_S, cx, 241, b, rgb(196, 206, 232), 26); }
 }
 
