@@ -247,10 +247,12 @@ int main(int argc, char **argv) {
       score = 777; held_left = false; game_key(K_ESC, true); game_key(K_ESC, false);
       game_key(K_DOWN, true); game_key(K_DOWN, false); game_key(K_RIGHT, true); game_key(K_RIGHT, false);
       int want = bw_next;
-      for (int u = 0; u < 4; u++) { game_key(K_UP, true); game_key(K_UP, false); }   // Resume, up round to Loader, Mode 1, New game: 4 steps from Width
+      for (int u = 0; u < 3; u++) { game_key(K_UP, true); game_key(K_UP, false); }   // up from Width: Resume, round to Quit, New Game
       game_key(K_ENTER, true); game_key(K_ENTER, false);
       bool empty = true; for (int y = 0; y < BROWS; y++) for (int x = 0; x < MAXW; x++) if (board[y][x].ch) empty = false;
       printf("new game from the menu: %s (state %d, width %d wanted %d, score %ld, board empty %d, new land %d)\n", state == ST_PLAY && bw == want && score == 0 && empty && scene_state == 1 ? "ok" : "BAD", state, bw, want, (long)score, empty, scene_state == 1);
+      score = 555; game_key(K_Q, true); game_key(K_Q, false);
+      printf("Q: %s (state %d, score %ld)\n", state == ST_PLAY && score == 0 ? "new game at once" : "BAD", state, (long)score);
       for (int i = 0; i < 400; i++) step_frame(false, true, argv[2], NULL);
       printf("after the dark: scene state %d, fade %.2f, land %s\n", scene_state, scene_fade, scene_name); }
     { // seconds a block waits per row, at level 1, 10 and 20, for each Start speed with a few Speed up steps; and the Esc menu must pause and take the change at once

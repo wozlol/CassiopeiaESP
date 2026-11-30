@@ -64,6 +64,7 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 #define K_SLASH 56
 #define K_CAPS 57
 #define K_BACKSPACE 42
+#define K_Q 20
 #define K_X 27
 #define K_Z 29
 #define K_P 19

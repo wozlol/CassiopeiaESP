@@ -608,7 +608,7 @@ static void draw_hud_band(void) {
         snprintf(pts, sizeof pts, "+%d", banner_pts);
         const a11_font_t *bf = text_w(F_L, banner) > bw * CELL - 8 ? F_M : F_L;   // a narrow board gets the smaller letters
         int cx = (bx0 + bx1) / 2, by = by0 + 28 - (int)((1 - f) * 14), bh = bf->h;
-        shade_rect(cx - text_w(bf, banner) / 2 - 8, by - 4, text_w(bf, banner) + 16, bh + 38, rgb(2, 4, 12), a * 18 / 32);
+        shade_rect(cx - text_w(bf, banner) / 2 - 8, by - 4, text_w(bf, banner) + 16, bh + (banner_pts >= 0 ? 38 : 10), rgb(2, 4, 12), a * 18 / 32);
         draw_text_center_sh(bf, cx, by, banner, rgb(255, 236, 170), a);
         if (banner_pts >= 0) draw_text_center_sh(F_M, cx, by + bh + 4, pts, rgb(255, 214, 120), a * 26 / 32);
     }
@@ -621,7 +621,7 @@ static void list_row(int cx, int y, int i, int sel, bool game_menu) {
     int opt = game_menu ? i - 1 : i;           // which setting this row is, or out of range for a button
     const char *label = NULL;
     if (opt >= 0 && opt < NOPT) label = OPTS[opt].label;
-    else if (game_menu) label = i == 0 ? "Resume" : i == NOPT + 1 ? "New game" : i == NOPT + 2 ? "Mode 1" : "Loader";
+    else if (game_menu) label = i == 0 ? "Resume" : i == NOPT + 1 ? "New Game" : "Quit";
     else label = "Play";
     bool dim = game_menu && i == 0 && menu_from == ST_OVER;
     if (!(opt >= 0 && opt < NOPT)) {   // a button
@@ -683,7 +683,7 @@ static void draw_overlay_band(float t) {
         fabric_rect(cx - 130, 50, cx + 130, 262, fab_panel, 31, 24, true);
         shade_rect(cx - 120, 60, 240, 192, rgb(2, 4, 12), 14);
         draw_text_center_sh(F_M, cx, 68, "GAME MENU", rgb(255, 226, 160), 32);
-        list_draw(cx, 92, 6, 24, NOPT + 4, menu_sel, true);
+        list_draw(cx, 92, 6, 24, NOPT + 3, menu_sel, true);
     }
 }
 
@@ -726,11 +726,11 @@ static void mark_rect(int x0, int y0, int x1, int y1) {   // changes now, and wi
 }
 
 static void draw_all(float t) {
+    draw_beams();   // the beams come from behind the sun and the moon, so they are drawn first
     draw_sun();
     draw_moon();
     draw_streak();
     draw_clouds();
-    draw_beams();
     draw_visitor(t);
     draw_flies();
     draw_weather();

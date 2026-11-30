@@ -387,7 +387,7 @@ static void opts_load(void) {
     }
     if (min_blocks > max_blocks) { min_blocks = 1; max_blocks = 6; }
 }
-#define MENU_N (NOPT + 4)   // Resume, the settings, New game, Mode 1, Loader
+#define MENU_N (NOPT + 3)   // Resume, the settings, New Game, Quit
 static void open_menu(int from) { menu_from = from; state = ST_MENU; menu_sel = 0; }
 
 static void game_key(int code, bool down) {
@@ -397,13 +397,14 @@ static void game_key(int code, bool down) {
         else if (code == K_DOWN) { held_down = false; soft_block = false; }
         return;
     }
+    if (code == K_Q) { game_reset(state != ST_TITLE); return; }   // Q once starts a new game at once, from anywhere
     switch (state) {
         case ST_TITLE:   // the settings, then Play
             if (code == K_UP) menu_sel = (menu_sel + NOPT) % (NOPT + 1);
             else if (code == K_DOWN) menu_sel = (menu_sel + 1) % (NOPT + 1);
             else if ((code == K_LEFT || code == K_RIGHT) && menu_sel < NOPT) opt_change(menu_sel, code == K_RIGHT ? 1 : -1);
             else if (code == K_ENTER || code == K_SPACE) game_reset(false);
-            else if (code == K_ESC) platform_exit();
+            else if (code == K_ESC) platform_loader();
             break;
         case ST_PLAY:
             if (code == K_LEFT) {
@@ -440,8 +441,7 @@ static void game_key(int code, bool down) {
             else if (code == K_ENTER) {
                 if (menu_sel == 0) state = menu_from == ST_OVER ? ST_OVER : ST_PLAY;   // Resume goes back to the game, not to a pause
                 else if (menu_sel == NOPT + 1) game_reset(true);
-                else if (menu_sel == NOPT + 2) platform_exit();
-                else if (menu_sel == NOPT + 3) platform_loader();
+                else if (menu_sel == NOPT + 2) platform_loader();   // Quit goes to the loader
                 else opt_change(menu_sel - 1, 1);
             }
             break;
