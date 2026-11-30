@@ -249,7 +249,9 @@ static void draw_streak(void) {
         }
     }
 }
+// The clouds are drawn over the sun and the moon. Where one is near a body its light catches the edge of the cloud, a silver or warm lining.
 static void draw_clouds(void) {
+    int mq = (int)(moon_a * 16), sq = (int)(sun_a * 16);
     for (int i = 0; i < ncloud; i++) {
         int cx = (int)clouds[i].x, cy = (int)clouds[i].y;
         if (cy + 41 <= band_y0 || cy - 40 >= band_y1 || cx + 100 <= clip_x0 || cx - 100 >= clip_x1) continue;
@@ -261,10 +263,39 @@ static void draw_clouds(void) {
                 int a = row[x - (cx - 100)];
                 if (a < 8 || !sky_at(x, y)) continue;
                 int al = (int)(a * k);
-                if (al) PIX(x, y) = blend565(PIX(x, y), cl_col, al);
+                if (!al) continue;
+                uint16_t px = blend565(PIX(x, y), cl_col, al);
+                if (mq) {   // moonlight on the cloud, brighter where the cloud is thin, so a veil glows
+                    int dx = x - moon_x, dy = y - moon_y, t = RMM * RMM - dx * dx - dy * dy;
+                    if (t > 0) { int q = t * 256 / (RMM * RMM); int v = (q * q >> 8) * mq * (300 - a) / (256 * 16 * 3); px = add565(px, v * 4 / 5, v * 4 / 5, v); }
+                }
+                if (sq) {   // sunlight, warm
+                    int dx = x - sun_x, dy = y - sun_y, t = RMS * RMS - dx * dx - dy * dy;
+                    if (t > 0) { int q = t * 256 / (RMS * RMS); int v = (q * q >> 8) * sq * (300 - a) / (256 * 16 * 2); px = add565(px, v, v * 4 / 5, v / 2); }
+                }
+                PIX(x, y) = px;
             }
         }
     }
+}
+// Beams of light from the sun and the moon, from a picture made once for the land.
+static void draw_rays(int cxp, int cyp, int R, const uint8_t *spr, float a, int cr, int cg, int cb) {
+    if (a <= 0.02f || cyp + R < band_y0 || cyp - R >= band_y1 || cxp + R < clip_x0 || cxp - R >= clip_x1) return;
+    int W = 2 * R + 1, ia = (int)(a * 256);
+    for (int y = band_y0 > cyp - R ? band_y0 : cyp - R; y < band_y1 && y <= cyp + R; y++) {
+        const uint8_t *row = spr + (y - cyp + R) * W;
+        for (int x = cxp - R > clip_x0 ? cxp - R : clip_x0; x <= cxp + R && x < clip_x1; x++) {
+            int v = row[x - cxp + R];
+            if (v < 6 || !sky_at(x, y)) continue;
+            int amt = v * ia >> 8;
+            PIX(x, y) = add565(PIX(x, y), cr * amt >> 8, cg * amt >> 8, cb * amt >> 8);
+        }
+    }
+}
+static void draw_beams(void) {
+    if (quality > 0) return;
+    draw_rays(sun_x, sun_y, RMS, ray_sun, sun_a * (0.3f + 0.7f * sun_warm / 32.0f) * 0.5f, 255, 222, 165);   // stronger when the sun is low
+    draw_rays(moon_x, moon_y, RMM, ray_moon, moon_a * 0.32f, 170, 190, 255);
 }
 
 // ---------- things that move over the scenery, drawn fresh each frame
@@ -590,7 +621,7 @@ static void list_row(int cx, int y, int i, int sel, bool game_menu) {
     int opt = game_menu ? i - 1 : i;           // which setting this row is, or out of range for a button
     const char *label = NULL;
     if (opt >= 0 && opt < NOPT) label = OPTS[opt].label;
-    else if (game_menu) label = i == 0 ? "Resume" : i == NOPT + 1 ? "New game" : "Mode 1";
+    else if (game_menu) label = i == 0 ? "Resume" : i == NOPT + 1 ? "New game" : i == NOPT + 2 ? "Mode 1" : "Loader";
     else label = "Play";
     bool dim = game_menu && i == 0 && menu_from == ST_OVER;
     if (!(opt >= 0 && opt < NOPT)) {   // a button
@@ -652,7 +683,7 @@ static void draw_overlay_band(float t) {
         fabric_rect(cx - 130, 50, cx + 130, 262, fab_panel, 31, 24, true);
         shade_rect(cx - 120, 60, 240, 192, rgb(2, 4, 12), 14);
         draw_text_center_sh(F_M, cx, 68, "GAME MENU", rgb(255, 226, 160), 32);
-        list_draw(cx, 92, 6, 24, NOPT + 3, menu_sel, true);
+        list_draw(cx, 92, 6, 24, NOPT + 4, menu_sel, true);
     }
 }
 
@@ -699,6 +730,7 @@ static void draw_all(float t) {
     draw_moon();
     draw_streak();
     draw_clouds();
+    draw_beams();
     draw_visitor(t);
     draw_flies();
     draw_weather();
@@ -772,7 +804,7 @@ static int last_moon_sig = -1, last_sun_sig = -1, last_cloud_sig[NCLOUD], last_c
 static void body_rects(void) {
     int ms = moon_x * 100003 + moon_y * 131 + (int)(moon_a * 16), ss = sun_x * 100003 + sun_y * 131 + (int)(sun_a * 16) + sun_warm * 7;
     if (ms != last_moon_sig) {
-        int H = MOON_H(moon_R);
+        int H = RMM;
         add_span(last_moon_r.x0, last_moon_r.y0, last_moon_r.x1, last_moon_r.y1);
         last_moon_r = (Rect){(int16_t)(moon_x - H), (int16_t)(moon_y - H), (int16_t)(moon_x + H + 1), (int16_t)(moon_y + H + 1)};
         add_span(last_moon_r.x0, last_moon_r.y0, last_moon_r.x1, last_moon_r.y1);
@@ -790,7 +822,7 @@ static void body_rects(void) {
     }
     if (ss != last_sun_sig) {
         add_span(last_sun_r.x0, last_sun_r.y0, last_sun_r.x1, last_sun_r.y1);
-        last_sun_r = (Rect){(int16_t)(sun_x - SUN_H), (int16_t)(sun_y - SUN_H), (int16_t)(sun_x + SUN_H + 1), (int16_t)(sun_y + SUN_H + 1)};
+        last_sun_r = (Rect){(int16_t)(sun_x - RMS), (int16_t)(sun_y - RMS), (int16_t)(sun_x + RMS + 1), (int16_t)(sun_y + RMS + 1)};
         add_span(last_sun_r.x0, last_sun_r.y0, last_sun_r.x1, last_sun_r.y1);
         last_sun_sig = ss;
     }
@@ -889,6 +921,11 @@ static void render_frame(float t_anim) {
     part_rects();
     if (frame_ms_ema < 30.0f || force_full) bodies_update(t);
     body_rects();
+    {   // the moon disc is drawn over the sky color itself, so when a sky row changes color the moon's square must be sent too
+        bool sky_changed = false;
+        for (int k = IDX_SKY / 8; k < (IDX_SKY + 63) / 8 + 1 && !sky_changed; k++) sky_changed = chg_bits[k] != 0;
+        if (sky_changed && moon_a > 0.01f) add_span(moon_x - RMM, moon_y - RMM, moon_x + RMM + 1, moon_y + RMM + 1);
+    }
     if (state == ST_TITLE) { mark_rect(SW / 2 - 160, 14, SW / 2 + 160, 258); last_panels[0] = -1; }
     else {
         board_rects();

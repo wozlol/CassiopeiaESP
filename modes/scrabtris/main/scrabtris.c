@@ -56,7 +56,7 @@ static void settings_set(const char *k, int32_t v) { (void)k; (void)v; }
 #define NSTARS 130
 #define NFLY 3
 #define NPART 240
-#define NCLOUD 6
+#define NCLOUD 8
 #define NPUFF 7
 #define NWX 12
 
@@ -588,6 +588,36 @@ static void bake_clouds(void) {
     }
 }
 
+// Light beams from the sun and the moon, made once for a land. The brightness at a point depends on its angle round the center, which is a sum of a few
+// cosines with whole number frequencies (so it joins up all the way round) and random phases, pushed through a smoothstep so there are clear beams
+// with dark gaps between, and on its distance, fading out toward the center and the edge.
+#define RMS 100
+#define RMM 70
+static uint8_t *ray_sun, *ray_moon;
+static void bake_ray(uint8_t *o, int R) {
+    if (!o) return;
+    static const int K[5] = {3, 5, 8, 13, 21};
+    static const float AMP[5] = {1.0f, 0.8f, 0.6f, 0.4f, 0.25f};
+    float ph[5], asum = 0;
+    for (int k = 0; k < 5; k++) { ph[k] = sfrange(0, 6.2832f); asum += AMP[k]; }
+    int W = 2 * R + 1;
+    for (int y = -R; y <= R; y++) for (int x = -R; x <= R; x++) {
+        float r = sqrtf((float)(x * x + y * y));
+        uint8_t v = 0;
+        if (r >= 3 && r < R) {
+            float th = atan2f((float)y, (float)x), s = 0;
+            for (int k = 0; k < 5; k++) s += AMP[k] * cosf(K[k] * th + ph[k]);
+            s = s / asum * 0.5f + 0.5f;                                   // 0 to 1 round the circle
+            float beam = smooth01((s - 0.42f) / 0.4f);                     // beams and gaps
+            float fall = expf(-r / (R * 0.5f)) * (1 - expf(-r / 12.0f));   // not at the very center, fading with distance
+            float edge = clampf((R - r) / (R * 0.3f), 0, 1);
+            v = (uint8_t)clampf(beam * fall * edge * 330.0f, 0, 255);
+        }
+        o[(y + R) * W + (x + R)] = v;
+    }
+}
+static void bake_rays(void) { bake_ray(ray_sun, RMS); bake_ray(ray_moon, RMM); }
+
 static void bake_bg(void) {
     for (int y = 0; y < SH; y++) {
         const uint8_t *m = &scene_map[y * SW];
@@ -660,7 +690,12 @@ static void gen_scene(uint32_t seed) {
     const Biome *B = &BIOMES[biome];
     nlayer = B->nl;
     aurora_on = sirange(0, 99) < (biome == 6 || (season == 3 && biome != 2) ? 42 : 20);
-    ncloud = sirange(0, 99) < 25 ? 0 : sirange(2, NCLOUD);
+    int cover = sirange(0, 99);   // how cloudy this land is: clear, sparse, some, or a lot
+    float dens_mul;
+    if (cover < 14) { ncloud = 0; dens_mul = 1; }
+    else if (cover < 38) { ncloud = sirange(1, 2); dens_mul = sfrange(0.6f, 0.9f); }
+    else if (cover < 78) { ncloud = sirange(3, 5); dens_mul = sfrange(0.8f, 1.1f); }
+    else { ncloud = sirange(5, NCLOUD); dens_mul = sfrange(1.0f, 1.25f); }
     fly_variant = season == 1 ? 1 : season == 2 ? 1 : sirange(0, 2);
     nfly = sirange(0, NFLY);
     for (int i = 0; i < 3; i++) tint[i] = B->tint[i] * sfrange(0.85f, 1.2f) * SEASON_TINT[season][i];
@@ -751,9 +786,11 @@ static void gen_scene(uint32_t seed) {
         stars[i].ph = sfrange(0, 6.28f); stars[i].sp = sfrange(0.4f, 1.6f);
         stars[i].tint = (uint8_t)sirange(0, 2);
     }
-    // clouds: cumulus heaps, long stratus, thin cirrus streaks, small puffs and towering banks
+    // clouds: nine kinds, from solid heaps to almost invisible veils
     for (int i = 0; i < ncloud; i++) {
-        int type = sirange(0, 4);
+        static const int TW[9] = {22, 12, 12, 10, 8, 14, 7, 6, 9};
+        int tr = sirange(0, 120), type = 0;
+        for (; type < 8; type++) { tr -= TW[type]; if (tr < 0) break; }
         float sc = sfrange(0.8f, 1.25f);
         clouds[i].x = sfrange(-60, SW);
         clouds[i].np = 0;
@@ -789,14 +826,38 @@ static void gen_scene(uint32_t seed) {
                 for (int j = 0; j < np; j++) { clouds[i].ox[j] = (j - (np - 1) / 2.0f) * sfrange(10, 16); clouds[i].oy[j] = sfrange(-3, 3); clouds[i].rx[j] = sfrange(11, 18) * sc; clouds[i].ry[j] = clouds[i].rx[j] * 0.6f; }
                 break;
             }
-            default: {   // a bank with towers growing out of a wide base
+            case 4: {   // a bank with towers growing out of a wide base
                 int np = sirange(4, 5);
                 clouds[i].np = np; clouds[i].y = sfrange(90, 150); clouds[i].sp = sfrange(1.0f, 2.5f); clouds[i].dens = sfrange(0.35f, 0.5f);
                 clouds[i].ox[0] = 0; clouds[i].oy[0] = 8; clouds[i].rx[0] = sfrange(55, 72); clouds[i].ry[0] = sfrange(7, 10);
                 for (int j = 1; j < np; j++) { clouds[i].ox[j] = sfrange(-42, 42); clouds[i].oy[j] = -sfrange(2, 9); clouds[i].rx[j] = sfrange(13, 20); clouds[i].ry[j] = sfrange(12, 21); }
                 break;
             }
+            case 5: {   // a wispy veil, thin and almost see through, for the moon to shine through
+                int np = sirange(5, 7);
+                clouds[i].np = np; clouds[i].y = sfrange(30, 120); clouds[i].sp = sfrange(2.0f, 5.0f); clouds[i].dens = sfrange(0.08f, 0.17f);
+                for (int j = 0; j < np; j++) { clouds[i].ox[j] = sfrange(-45, 45); clouds[i].oy[j] = sfrange(-13, 13); clouds[i].rx[j] = sfrange(38, 56); clouds[i].ry[j] = sfrange(2.0f, 4.5f); clouds[i].rot[j] = sfrange(-0.25f, 0.25f); }
+                break;
+            }
+            case 6: {   // a mackerel sky: a row of small puffs
+                int np = sirange(6, 7);
+                float slant = sfrange(-0.12f, 0.12f);
+                clouds[i].np = np; clouds[i].y = sfrange(35, 90); clouds[i].sp = sfrange(2.5f, 4.5f); clouds[i].dens = sfrange(0.22f, 0.34f);
+                for (int j = 0; j < np; j++) { clouds[i].ox[j] = (j - (np - 1) / 2.0f) * sfrange(24, 28); clouds[i].oy[j] = (j - (np - 1) / 2.0f) * slant * 24 + sfrange(-3, 3); clouds[i].rx[j] = sfrange(9, 13); clouds[i].ry[j] = sfrange(5, 7); }
+                break;
+            }
+            case 7: {   // a lens, smooth stacked saucers
+                clouds[i].np = 3; clouds[i].y = sfrange(45, 110); clouds[i].sp = sfrange(0.8f, 2.0f); clouds[i].dens = sfrange(0.3f, 0.45f);
+                for (int j = 0; j < 3; j++) { clouds[i].ox[j] = 0; clouds[i].oy[j] = -j * sfrange(5, 7); clouds[i].rx[j] = (48 - j * 9) * sc; clouds[i].ry[j] = 7 - j; }
+                break;
+            }
+            default: {   // low mist along the horizon
+                clouds[i].np = 3; clouds[i].y = sfrange(140, 165); clouds[i].sp = sfrange(1.0f, 2.5f); clouds[i].dens = sfrange(0.12f, 0.22f);
+                for (int j = 0; j < 3; j++) { clouds[i].ox[j] = (j - 1) * sfrange(20, 40); clouds[i].oy[j] = sfrange(-3, 3); clouds[i].rx[j] = sfrange(75, 95); clouds[i].ry[j] = sfrange(5, 8); }
+                break;
+            }
         }
+        clouds[i].dens *= dens_mul;
     }
     aur_hue = sfrange(0, 1); aur_ph = sfrange(0, 20);
     moon_R = sirange(16, 27);
@@ -825,6 +886,7 @@ static void gen_scene(uint32_t seed) {
     do fab_ribbon = sirange(0, 6); while (fab_ribbon == fab_panel);
     bake_bg();
     bake_clouds();
+    bake_rays();
     bg_all_dirty = true;
 }
 

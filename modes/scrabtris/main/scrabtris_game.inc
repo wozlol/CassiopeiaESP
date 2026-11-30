@@ -1,6 +1,7 @@
 // The rules of Scrabtris and what the keys do. Included by scrabtris.c. Everything here runs in the rules task.
 
 static void platform_exit(void);
+static void platform_loader(void);
 static char wlog[16][9];                    // the words made this game, newest first
 static int wlog_n, wlog_total;
 static void wlog_push(const char *w) {
@@ -352,7 +353,7 @@ static void opts_load(void) {
     }
     if (min_blocks > max_blocks) { min_blocks = 1; max_blocks = 6; }
 }
-#define MENU_N (NOPT + 3)   // Resume, the settings, New game, Mode 1
+#define MENU_N (NOPT + 4)   // Resume, the settings, New game, Mode 1, Loader
 static void open_menu(int from) { menu_from = from; state = ST_MENU; menu_sel = 0; }
 
 static void game_key(int code, bool down) {
@@ -405,6 +406,7 @@ static void game_key(int code, bool down) {
                 if (menu_sel == 0) state = menu_from == ST_OVER ? ST_OVER : ST_PLAY;   // Resume goes back to the game, not to a pause
                 else if (menu_sel == NOPT + 1) game_reset(true);
                 else if (menu_sel == NOPT + 2) platform_exit();
+                else if (menu_sel == NOPT + 3) platform_loader();
                 else opt_change(menu_sel - 1, 1);
             }
             break;

@@ -25,6 +25,7 @@ static void emit_rect(int x, int y, int w, int h, uint16_t *buf) { display_draw_
 static void platform_exit(void) {
     if (!app_switch("mode1")) launcher_guard_go_loader();
 }
+static void platform_loader(void) { launcher_guard_go_loader(); }
 
 static QueueHandle_t keyq;
 static void rules_task(void *arg) {
@@ -66,12 +67,14 @@ void app_main(void) {
     scene_map = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!scene_map) scene_map = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_8BIT);
     cloud_spr = heap_caps_malloc((size_t)NCLOUD * CLW * CLH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ray_sun = heap_caps_malloc((size_t)(2 * RMS + 1) * (2 * RMS + 1), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ray_moon = heap_caps_malloc((size_t)(2 * RMM + 1) * (2 * RMM + 1), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bg_idx = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!bg_idx) bg_idx = heap_caps_malloc((size_t)SW * SH, MALLOC_CAP_8BIT);
     bb = heap_caps_malloc((size_t)SW * BH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     sendbuf = heap_caps_malloc((size_t)SW * BH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     gmx = xSemaphoreCreateMutex();
-    if (!scene_map || !bg_idx || !cloud_spr || !bb || !sendbuf || !gmx) { ESP_LOGE(TAG, "no memory for the picture"); launcher_guard_go_loader(); return; }
+    if (!scene_map || !bg_idx || !cloud_spr || !ray_sun || !ray_moon || !bb || !sendbuf || !gmx) { ESP_LOGE(TAG, "no memory for the picture"); launcher_guard_go_loader(); return; }
     shapes_init();
     glow_init();
     blocks_init();
@@ -136,6 +139,7 @@ static void emit_rect(int x, int y, int w, int h, uint16_t *buf) {
     host_bytes += (long)w * h * 2;
 }
 static void platform_exit(void) {}
+static void platform_loader(void) {}
 static void save_ppm(const char *dir, const char *name, const uint16_t *fb) {
     char path[512];
     snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
@@ -192,7 +196,7 @@ static void step_frame(bool bot, bool check, const char *dir, const char *snap) 
         }
         int bad = 0, x0 = SW, y0 = SH, x1 = -1, y1 = -1;
         for (int i = 0; i < SW * SH; i++) if (host_panel[i] != host_ref[i]) { int x = i % SW, y = i / SW; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; bad++; }
-        if (bad) { mismatches++; if (mismatches == 1) { save_ppm(dir, "mis_panel", host_panel); save_ppm(dir, "mis_ref", host_ref); }
+        if (bad) { mismatches++; if (mismatches == 1) { save_ppm(dir, "mis_panel", host_panel); save_ppm(dir, "mis_ref", host_ref); } if (mismatches <= 2) printf("  vis on %d type %d x %.1f y %.1f | moon %d,%d a %.2f | sun %d,%d a %.2f | clouds %d first x %.1f y %.1f\n", vis.on, vis.type, vis.x, vis.y, moon_x, moon_y, moon_a, sun_x, sun_y, sun_a, ncloud, ncloud ? clouds[0].x : 0, ncloud ? clouds[0].y : 0);
             if (mismatches <= 6) printf("MISMATCH %d pixels in %d,%d to %d,%d (state %d phase %d, lvl_t %.2f banner_t %.2f fx %.2f %.2f %.2f)\n", bad, x0, y0, x1, y1, state, phase, lvl_t, banner_t, fx_l, fx_r, fx_d); }
     }
     if (snap) save_ppm(dir, snap, host_panel);
@@ -211,7 +215,7 @@ int main(int argc, char **argv) {
     srng ^= argc > 4 ? (uint32_t)atoi(argv[4]) * 40503u : 1;
     int total = argc > 5 ? atoi(argv[5]) : 1500;
     host_panel = calloc((size_t)SW * SH, 2); host_ref = calloc((size_t)SW * SH, 2);
-    scene_map = malloc((size_t)SW * SH); bg_idx = malloc((size_t)SW * SH); cloud_spr = malloc((size_t)NCLOUD * CLW * CLH);
+    scene_map = malloc((size_t)SW * SH); bg_idx = malloc((size_t)SW * SH); cloud_spr = malloc((size_t)NCLOUD * CLW * CLH); ray_sun = malloc((size_t)(2 * RMS + 1) * (2 * RMS + 1)); ray_moon = malloc((size_t)(2 * RMM + 1) * (2 * RMM + 1));
     bb = malloc((size_t)SW * BH * 2); sendbuf = malloc((size_t)SW * BH * 2);
     shapes_init(); glow_init(); colorway_build(1); blocks_init(); cw_built = 1;
     printf("shapes %d (1:%d 2:%d 3:%d 4:%d 5:%d 6:%d)\n", nshapes, nby[1], nby[2], nby[3], nby[4], nby[5], nby[6]);
@@ -243,7 +247,7 @@ int main(int argc, char **argv) {
       score = 777; held_left = false; game_key(K_ESC, true); game_key(K_ESC, false);
       game_key(K_DOWN, true); game_key(K_DOWN, false); game_key(K_RIGHT, true); game_key(K_RIGHT, false);
       int want = bw_next;
-      game_key(K_UP, true); game_key(K_UP, false); game_key(K_UP, true); game_key(K_UP, false); game_key(K_UP, true); game_key(K_UP, false);
+      for (int u = 0; u < 4; u++) { game_key(K_UP, true); game_key(K_UP, false); }   // Resume, up round to Loader, Mode 1, New game: 4 steps from Width
       game_key(K_ENTER, true); game_key(K_ENTER, false);
       bool empty = true; for (int y = 0; y < BROWS; y++) for (int x = 0; x < MAXW; x++) if (board[y][x].ch) empty = false;
       printf("new game from the menu: %s (state %d, width %d wanted %d, score %ld, board empty %d, new land %d)\n", state == ST_PLAY && bw == want && score == 0 && empty && scene_state == 1 ? "ok" : "BAD", state, bw, want, (long)score, empty, scene_state == 1);
